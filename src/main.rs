@@ -97,6 +97,10 @@ struct Args {
     /// The parent row had an empty legacy ID. The loaded row must still have none.
     #[arg(long, hide = true, default_value_t = false)]
     expect_empty_id: bool,
+
+    /// The parent row's ID. A name launch must still find this ID.
+    #[arg(long, hide = true)]
+    expect_id: Option<String>,
 }
 
 fn launch_account(args: &Args) -> Result<sessions::LaunchAccount> {
@@ -139,6 +143,7 @@ fn saved_launch(args: &Args) -> Result<Option<sessions::SavedLaunch>> {
         account,
         no_writeback: args.no_session_writeback,
         expect_empty_id: args.expect_empty_id,
+        expect_id: args.expect_id.clone(),
     }))
 }
 
@@ -570,21 +575,16 @@ mod cli_tests {
         assert!(args.no_session_writeback);
         assert_eq!(args.session_name.as_deref(), Some("A"));
         let launch = saved_launch(&args).unwrap().unwrap();
+        assert!(launch.no_writeback);
+        assert_eq!(launch.expect_id.as_deref(), Some("shared-id"));
         let mut recreated = first;
         recreated.id.clear();
+        recreated.password = "replacement secret".into();
         let mut loaded = Vec::new();
         sessions::insert_session(&mut loaded, recreated);
-        let (_opened, identity) = sessions::open_saved_launch(&loaded, &launch).unwrap();
-        let before = loaded.clone();
-        assert!(!sessions::remember_connection(
-            &mut loaded,
-            "desktop.example",
-            5900,
-            Some("shared-user".into()),
-            "typed password",
-            Some(&identity),
-        ));
-        assert_eq!(loaded, before);
+        assert!(sessions::open_saved_launch(&loaded, &launch).is_err());
+        assert_eq!(loaded[0].password, "replacement secret");
+        assert_ne!(loaded[0].id, "shared-id");
     }
 
     #[test]

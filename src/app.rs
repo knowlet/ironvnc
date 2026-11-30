@@ -1247,16 +1247,43 @@ impl VncApp {
     }
 
     fn delete_saved_session(&mut self, index: usize) -> bool {
+        self.delete_saved_session_with(index, |sessions| {
+            sessions::save(sessions).map_err(|error| error.to_string())
+        })
+    }
+
+    fn delete_saved_session_with(
+        &mut self,
+        index: usize,
+        write: impl FnOnce(&[Session]) -> Result<(), String>,
+    ) -> bool {
         if !self.sessions_writable {
             self.block_session_write();
             return false;
         }
-        let len = self.sessions.len();
-        self.remove_session(index);
-        if self.sessions.len() == len {
+        let Some(expected) = self.sessions.get(index).cloned() else {
+            return false;
+        };
+        let mut staged = self.sessions.clone();
+        if !sessions::remove_indexed_instance(&mut staged, index, &expected) {
             return false;
         }
-        self.write_sessions()
+        match write(&staged) {
+            Ok(()) => {
+                self.sessions = staged;
+                self.session_selected =
+                    Self::session_index_after_removal(self.session_selected, index);
+                self.sf_editing = Self::session_index_after_removal(self.sf_editing, index);
+                if self.sf_editing.is_none() {
+                    self.sf_baseline = None;
+                }
+                true
+            }
+            Err(error) => {
+                self.status_msg = format!("Error: {error}");
+                false
+            }
+        }
     }
 
     fn store_ssh_user(&mut self, user: String) -> bool {

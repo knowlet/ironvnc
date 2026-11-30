@@ -209,6 +209,8 @@ pub struct SavedLaunch {
     pub no_writeback: bool,
     /// The parent row's ID was empty. The loaded row must still have none.
     pub expect_empty_id: bool,
+    /// A shared ID from the parent. The named row must still have this ID.
+    pub expect_id: Option<String>,
 }
 
 pub fn open_saved_launch<'a>(
@@ -236,6 +238,9 @@ pub fn open_saved_launch<'a>(
         };
     if launch.expect_empty_id && !session.id.is_empty() {
         anyhow::bail!("Saved session no longer has an empty ID");
+    }
+    if let Some(expected) = launch.expect_id.as_deref() {
+        anyhow::ensure!(session.id == expected, "Saved session ID changed");
     }
     let identity = session.identity(sessions);
     let identity = if launch.no_writeback {
@@ -368,8 +373,13 @@ pub fn session_window_args(sessions: &[Session], session: &Session) -> Option<Ve
     // or a deleted row falls through to a sibling on that host.
     args.push("--session-name".to_string());
     args.push(session.name.clone());
-    // A shared ID is not unique in this window. The child must keep that
-    // restriction even if the row is recreated with a fresh ID before it loads.
+    // A shared ID is not a name. The child must reject a replacement that
+    // reused the name and account with a different ID, and must not store a
+    // password for that launch.
+    if !session.id.is_empty() {
+        args.push("--expect-id".to_string());
+        args.push(session.id.clone());
+    }
     if id_is_duplicated(sessions, &session.id) {
         args.push("--no-session-writeback".to_string());
     }
@@ -706,8 +716,13 @@ fn save_paths(
     if let Some(path) = primary {
         match write_atomic(path, bytes) {
             Ok(()) => return Ok(()),
-            Err(error) if path.exists() => return Err(error),
-            Err(_) => {}
+            Err(write_error) => match path.try_exists() {
+                Ok(true) => return Err(write_error),
+                Ok(false) => {}
+                Err(error) => {
+                    return Err(anyhow::anyhow!("sessions file is unreadable: {error}"));
+                }
+            },
         }
     }
     if let Some(parent) = fallback.parent() {
@@ -725,11 +740,17 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("sessions file has no name"))?;
     let temp = parent.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         file_name.to_string_lossy(),
-        std::process::id()
+        std::process::id(),
+        rand::random::<u64>()
     ));
-    if let Err(error) = std::fs::write(&temp, bytes) {
+    let file = match create_private(&temp) {
+        Ok(file) => file,
+        Err(error) => return Err(anyhow::anyhow!("sessions file is unwritable: {error}")),
+    };
+    if let Err(error) = write_private(file, bytes) {
+        let _ = std::fs::remove_file(&temp);
         return Err(anyhow::anyhow!("sessions file is unwritable: {error}"));
     }
     if let Err(error) = std::fs::rename(&temp, path) {
@@ -737,6 +758,33 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
         return Err(anyhow::anyhow!("sessions file is unwritable: {error}"));
     }
     Ok(())
+}
+
+fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+    }
+    Ok(file)
+}
+
+fn write_private(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -1061,9 +1109,10 @@ mod tests {
         let second = shared_account("B");
         let sessions = vec![first.clone(), second];
         let args = session_window_args(&sessions, &first).unwrap();
-        assert!(!args
-            .iter()
-            .any(|arg| arg == "--session-id" || arg == "shared-id"));
+        assert!(!args.iter().any(|arg| arg == "--session-id"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--expect-id", "shared-id"]));
         assert_eq!(
             &args[..2],
             ["--session".to_string(), "A".to_string()].as_slice()
@@ -1141,22 +1190,15 @@ mod tests {
         assert!(argv.windows(2).any(|pair| pair == ["--session-name", "A"]));
         let launch = saved_launch_from_argv(&argv);
         assert!(launch.no_writeback);
+        assert_eq!(launch.expect_id.as_deref(), Some("shared-id"));
         let mut recreated = first;
         recreated.id.clear();
+        recreated.password = "replacement secret".into();
         let mut loaded = Vec::new();
         insert_session(&mut loaded, recreated);
-        assert!(!id_is_duplicated(&loaded, &loaded[0].id));
-        let (_opened, identity) = open_saved_launch(&loaded, &launch).unwrap();
-        let before = loaded.clone();
-        assert!(!remember_connection(
-            &mut loaded,
-            "desktop.example",
-            5900,
-            Some("shared-user".into()),
-            "typed password",
-            Some(&identity),
-        ));
-        assert_eq!(loaded, before);
+        assert!(open_saved_launch(&loaded, &launch).is_err());
+        assert_eq!(loaded[0].password, "replacement secret");
+        assert_ne!(loaded[0].id, "shared-id");
     }
 
     #[test]
@@ -1312,6 +1354,99 @@ mod tests {
     }
 
     #[test]
+    fn missing_primary_is_saved_to_the_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-fallback-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("missing").join("sessions.json");
+        let fallback = dir.join("fallback.json");
+        let bytes = br#"{"sessions":[]}"#;
+        save_paths(bytes, Some(&primary), &fallback).unwrap();
+        assert_eq!(std::fs::read(&fallback).unwrap(), bytes);
+        assert!(primary.try_exists().unwrap() == false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_sessions_stay_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-mode-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = dir.join("probe");
+        std::fs::write(&probe, b"x").unwrap();
+        let probe_mode = std::fs::metadata(&probe).unwrap().permissions().mode() & 0o777;
+        let primary = dir.join("sessions.json");
+        let fallback = dir.join("fallback.json");
+        save_paths(br#"{"sessions":[]}"#, Some(&primary), &fallback).unwrap();
+        let mode = std::fs::metadata(&primary).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "mode {mode:o} is readable by other users");
+        if probe_mode & 0o077 != 0 {
+            assert_eq!(
+                mode, 0o600,
+                "umask leaves {probe_mode:o}; save wrote {mode:o}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_does_not_follow_a_temp_symlink() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-link-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, b"do-not-truncate").unwrap();
+        let planted = dir.join(format!(".sessions.json.{}.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&secret, &planted).unwrap();
+        let primary = dir.join("sessions.json");
+        let fallback = dir.join("fallback.json");
+        let bytes = br#"{"sessions":[]}"#;
+        save_paths(bytes, Some(&primary), &fallback).unwrap();
+        assert_eq!(std::fs::read(&secret).unwrap(), b"do-not-truncate");
+        assert_eq!(std::fs::read(&primary).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_primary_is_not_saved_through_the_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-access-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked = dir.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        let primary = blocked.join("sessions.json");
+        std::fs::write(&primary, b"{}").unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let fallback = dir.join("fallback.json");
+        let result = save_paths(br#"{"sessions":[]}"#, Some(&primary), &fallback);
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        assert!(!fallback.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn empty_id_selection_does_not_open_a_row_that_gained_an_id() {
         let mut legacy = account("A", "alice", "old secret");
         legacy.id.clear();
@@ -1448,6 +1583,7 @@ mod tests {
             account: None,
             no_writeback: false,
             expect_empty_id: false,
+            expect_id: None,
         };
         let mut host = None;
         let mut port = None;
@@ -1473,9 +1609,10 @@ mod tests {
                     index += 1;
                     continue;
                 }
+                "--expect-id" => launch.expect_id = value.map(str::to_string),
                 _ => {}
             }
-            index += if value.is_some() && arg.starts_with("--session") {
+            index += if value.is_some() && (arg.starts_with("--session") || arg == "--expect-id") {
                 2
             } else {
                 1

@@ -684,6 +684,20 @@ fn failed_reload_blocks_save_delete_and_ssh_user_updates() {
 }
 
 #[test]
+fn failed_delete_keeps_the_row_and_queued_index() {
+    let mut app = session_editor(2, 1);
+    let before = app.sessions.clone();
+    app.session_selected = Some(1);
+    app.sf_editing = Some(1);
+    assert!(!app.delete_saved_session_with(0, |_| Err("disk full".into())));
+    assert_eq!(app.sessions, before);
+    assert_eq!(app.session_selected, Some(1));
+    assert_eq!(app.sf_editing, Some(1));
+    assert_eq!(app.sessions[0].name, before[0].name);
+    assert!(app.status_msg.starts_with("Error"));
+}
+
+#[test]
 fn failed_rename_keeps_the_draft_until_the_write_succeeds() {
     let mut app = session_editor(1, 0);
     let baseline = app.sessions[0].clone();
