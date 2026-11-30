@@ -10,6 +10,9 @@ pub use profile_cpu::run_cpu_profile;
 pub struct VncApp {
     profile: profile_cpu::UiProfile,
     persist_sessions: bool,
+    /// False when startup had no readable session list. Writes stay blocked
+    /// until a later reload succeeds.
+    sessions_writable: bool,
     // Toolbar address field ("host" or "host:port")
     address_input: String,
 
@@ -155,19 +158,41 @@ fn choose_field<'a, T: Clone + PartialEq>(
     }
 }
 
+struct StagedSessions {
+    sessions: Vec<Session>,
+    selected: Option<usize>,
+    editing: Option<usize>,
+    baseline: Option<Session>,
+    form: Option<Session>,
+}
+
 impl VncApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, initial: Option<ConnectionParams>) -> Self {
-        Self::from_initial(initial)
+    pub fn new(
+        _cc: &eframe::CreationContext<'_>,
+        initial: Option<ConnectionParams>,
+        loaded: Result<Vec<Session>, String>,
+    ) -> Self {
+        Self::from_loaded(initial, loaded)
     }
 
     fn from_initial(initial: Option<ConnectionParams>) -> Self {
-        let (sessions, load_error) = match sessions::load() {
-            Ok(sessions) => (sessions, None),
-            Err(error) => (Vec::new(), Some(error.to_string())),
+        Self::with_sessions(initial, Vec::new())
+    }
+
+    fn from_loaded(
+        initial: Option<ConnectionParams>,
+        loaded: Result<Vec<Session>, String>,
+    ) -> Self {
+        let (sessions, load_error, writable) = match loaded {
+            Ok(sessions) => (sessions, None, true),
+            Err(error) => (Vec::new(), Some(error), false),
         };
         let mut app = Self::with_sessions(initial, sessions);
-        if let Some(error) = load_error {
-            app.status_msg = format!("Error: {error}");
+        app.sessions_writable = writable;
+        if app.connection.is_none() {
+            if let Some(error) = load_error {
+                app.status_msg = format!("Error: {error}");
+            }
         }
         app
     }
@@ -176,6 +201,7 @@ impl VncApp {
         let mut app = Self {
             profile: Default::default(),
             persist_sessions: true,
+            sessions_writable: true,
             address_input: String::new(),
             connection: None,
             texture: None,
@@ -1012,6 +1038,7 @@ impl VncApp {
         match loaded {
             Ok(fresh) => {
                 self.replace_sessions(fresh);
+                self.sessions_writable = true;
                 true
             }
             Err(error) => {
@@ -1168,9 +1195,10 @@ impl VncApp {
                     if ui
                         .add_enabled(can, egui::Button::new("Save & Connect"))
                         .clicked()
-                        && self.save_session_form()
                     {
-                        if let Some(i) = self.session_selected {
+                        if let Some(i) = self.save_and_connect_index(|sessions| {
+                            sessions::save(sessions).map_err(|error| error.to_string())
+                        }) {
                             connect_idx = Some(i);
                         }
                     }
@@ -1229,15 +1257,36 @@ impl VncApp {
     }
 
     fn save_session_form(&mut self) -> bool {
-        if !self.apply_session_form() {
-            return false;
-        }
-        self.finish_session_save(sessions::save(&self.sessions).map_err(|error| error.to_string()))
+        self.save_sessions_with(|sessions| {
+            sessions::save(sessions).map_err(|error| error.to_string())
+        })
     }
 
-    fn finish_session_save(&mut self, saved: Result<(), String>) -> bool {
-        match saved {
-            Ok(()) => true,
+    fn save_and_connect_index(
+        &mut self,
+        write: impl FnOnce(&[Session]) -> Result<(), String>,
+    ) -> Option<usize> {
+        if self.save_sessions_with(write) {
+            self.session_selected
+        } else {
+            None
+        }
+    }
+
+    fn save_sessions_with(&mut self, write: impl FnOnce(&[Session]) -> Result<(), String>) -> bool {
+        if !self.sessions_writable {
+            self.status_msg =
+                "Error: Saved sessions could not be read. Reload them before saving.".to_string();
+            return false;
+        }
+        let Some(staged) = self.stage_session_form() else {
+            return false;
+        };
+        match write(&staged.sessions) {
+            Ok(()) => {
+                self.commit_staged(staged);
+                true
+            }
             Err(error) => {
                 self.status_msg = format!("Error: {error}");
                 false
@@ -1246,6 +1295,14 @@ impl VncApp {
     }
 
     fn apply_session_form(&mut self) -> bool {
+        let Some(staged) = self.stage_session_form() else {
+            return false;
+        };
+        self.commit_staged(staged);
+        true
+    }
+
+    fn stage_session_form(&mut self) -> Option<StagedSessions> {
         let form = Session {
             id: String::new(),
             name: self.sf_name.trim().to_string(),
@@ -1255,16 +1312,15 @@ impl VncApp {
             password: self.sf_password.clone(),
             ssh_user: String::new(),
         };
+        let mut sessions = self.sessions.clone();
         if let Some(i) = self.sf_editing {
-            let Some(current) = self.sessions.get(i).cloned() else {
-                return false;
-            };
+            let current = sessions.get(i).cloned()?;
             let (session, conflict) = if let Some(baseline) = self.sf_baseline.clone() {
                 match merge_session_edit(&baseline, &form, &current) {
                     Ok(merged) => merged,
                     Err(message) => {
                         self.status_msg = format!("Error: {message}");
-                        return false;
+                        return None;
                     }
                 }
             } else {
@@ -1277,28 +1333,47 @@ impl VncApp {
                     None,
                 )
             };
-            if !sessions::replace_session_instance(&mut self.sessions, i, &current.id, session) {
-                return false;
+            if !sessions::replace_session_instance(&mut sessions, i, &current.id, session) {
+                return None;
             }
             if let Some(conflict) = conflict {
                 self.status_msg = format!("Error: {conflict}");
             }
-            if self.sf_baseline.is_some() {
-                let saved = self.sessions[i].clone();
-                self.sf_name = saved.name.clone();
-                self.sf_host = saved.host.clone();
-                self.sf_port = saved.port.to_string();
-                self.sf_username = saved.username.clone().unwrap_or_default();
-                self.sf_password = saved.password.clone();
-                self.sf_baseline = Some(saved);
-            }
-            return true;
+            let saved = sessions[i].clone();
+            let sync = self.sf_baseline.is_some();
+            return Some(StagedSessions {
+                sessions,
+                selected: self.session_selected,
+                editing: Some(i),
+                baseline: sync.then_some(saved.clone()),
+                form: sync.then_some(saved),
+            });
         }
-        let index = sessions::insert_session(&mut self.sessions, form);
-        self.session_selected = Some(index);
-        self.sf_editing = Some(index);
-        self.sf_baseline = Some(self.sessions[index].clone());
-        true
+        let index = sessions::insert_session(&mut sessions, form);
+        let saved = sessions[index].clone();
+        Some(StagedSessions {
+            sessions,
+            selected: Some(index),
+            editing: Some(index),
+            baseline: Some(saved),
+            form: None,
+        })
+    }
+
+    fn commit_staged(&mut self, staged: StagedSessions) {
+        self.sessions = staged.sessions;
+        self.session_selected = staged.selected;
+        self.sf_editing = staged.editing;
+        if let Some(saved) = staged.form {
+            self.sf_name = saved.name;
+            self.sf_host = saved.host;
+            self.sf_port = saved.port.to_string();
+            self.sf_username = saved.username.unwrap_or_default();
+            self.sf_password = saved.password;
+        }
+        if staged.baseline.is_some() {
+            self.sf_baseline = staged.baseline;
+        }
     }
 
     // ── Start screen ──────────────────────────────────────────────────────────

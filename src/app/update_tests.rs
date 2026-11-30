@@ -662,19 +662,63 @@ fn failed_session_reload_keeps_the_list_and_editor() {
 }
 
 #[test]
-fn failed_session_write_does_not_connect() {
+fn failed_rename_keeps_the_draft_until_the_write_succeeds() {
     let mut app = session_editor(1, 0);
-    app.sf_baseline = Some(app.sessions[0].clone());
+    let baseline = app.sessions[0].clone();
+    app.sf_baseline = Some(baseline.clone());
     app.sf_name = "Renamed".into();
-    let password = app.sf_password.clone();
-    assert!(app.apply_session_form());
-    assert_eq!(app.sessions[0].name, "Renamed");
-    assert!(!app.finish_session_save(Err("sessions file is unreadable".into())));
-    assert_eq!(app.sessions[0].name, "Renamed");
+    assert!(app
+        .save_and_connect_index(|_| Err("sessions file is unreadable".into()))
+        .is_none());
+    assert_eq!(app.sessions[0].name, baseline.name);
     assert_eq!(app.sf_name, "Renamed");
-    assert_eq!(app.sf_password, password);
-    assert_eq!(app.sf_editing, Some(0));
+    assert_eq!(
+        app.sf_baseline
+            .as_ref()
+            .map(|session| session.name.as_str()),
+        Some(baseline.name.as_str())
+    );
     assert!(app.status_msg.starts_with("Error"));
+
+    let reloaded = app.sessions.clone();
+    app.replace_sessions(reloaded);
+    assert!(app.save_sessions_with(|_| Ok(())));
+    assert_eq!(app.sessions[0].name, "Renamed");
+    assert_eq!(
+        app.sf_baseline
+            .as_ref()
+            .map(|session| session.name.as_str()),
+        Some("Renamed")
+    );
+}
+
+#[test]
+fn missing_session_list_cannot_replace_saved_rows() {
+    let mut app = VncApp::from_loaded(None, Err("sessions file is unreadable".into()));
+    assert!(app.sessions.is_empty());
+    assert!(app.status_msg.contains("unreadable"));
+    app.sf_name = "Draft".into();
+    app.sf_host = "desktop.example".into();
+    app.sf_password = "secret".into();
+    assert!(!app.save_session_form());
+    assert!(app.sessions.is_empty());
+    assert_eq!(app.sf_name, "Draft");
+    assert!(app.status_msg.contains("Reload"));
+
+    let mut existing = app.sessions.clone();
+    existing.push(Session {
+        id: "loaded-id".into(),
+        name: "Kept".into(),
+        host: "desktop.example".into(),
+        port: 5900,
+        username: None,
+        password: "kept-secret".into(),
+        ssh_user: String::new(),
+    });
+    assert!(app.reload_sessions_from(Ok(existing)));
+    assert_eq!(app.sessions[0].name, "Kept");
+    assert!(app.sessions_writable);
+    assert_eq!(app.sf_name, "Draft");
 }
 
 #[test]

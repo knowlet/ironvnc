@@ -185,47 +185,9 @@ fn main() -> Result<()> {
     // Resolve the initial connection. `--session <name>` opens a saved session
     // (used when launching a session in its own window). Otherwise `--host`;
     // reuse saved credentials only when host:port and the optional username
-    // select a single saved session.
-    let saved_sessions = sessions::load()?;
-    let launched = saved_launch(&args)?;
-    let selected_session = launched
-        .as_ref()
-        .map(|launch| sessions::open_saved_launch(&saved_sessions, launch))
-        .transpose()?;
-    let initial_connection = if let Some((saved, identity)) = selected_session {
-        Some(connection::ConnectionParams {
-            host: saved.host.clone(),
-            port: saved.port,
-            username: args.username.clone().or_else(|| saved.username.clone()),
-            password: args
-                .password
-                .clone()
-                .or_else(|| (!saved.password.is_empty()).then(|| saved.password.clone())),
-            source_session: Some(identity),
-        })
-    } else {
-        args.host.clone().map(|host| {
-            let saved =
-                sessions::for_endpoint(&saved_sessions, &host, args.port, args.username.as_deref());
-            let username = args
-                .username
-                .clone()
-                .or_else(|| saved.and_then(|s| s.username.clone()));
-            let password = args.password.clone().or_else(|| {
-                saved
-                    .filter(|s| !s.password.is_empty())
-                    .map(|s| s.password.clone())
-            });
-            connection::ConnectionParams {
-                host,
-                port: args.port,
-                username,
-                password,
-                source_session: saved.map(|session| session.identity(&saved_sessions)),
-            }
-        })
-    };
-
+    // select a single saved session. A saved-session launch needs a readable
+    // file. Ordinary startup opens the window and shows a read error there.
+    let start = gui_start(&args)?;
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("IronVNC")
@@ -236,9 +198,95 @@ fn main() -> Result<()> {
     eframe::run_native(
         "IronVNC",
         native_options,
-        Box::new(move |cc| Ok(Box::new(app::VncApp::new(cc, initial_connection)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::VncApp::new(
+                cc,
+                start.initial,
+                start.sessions,
+            )))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
+}
+
+struct GuiStart {
+    initial: Option<connection::ConnectionParams>,
+    sessions: Result<Vec<sessions::Session>, String>,
+}
+
+fn gui_start(args: &Args) -> Result<GuiStart> {
+    gui_start_from(args, sessions::load())
+}
+
+fn gui_start_from(args: &Args, loaded: Result<Vec<sessions::Session>>) -> Result<GuiStart> {
+    let launched = saved_launch(args)?;
+    if launched.is_some() {
+        let saved_sessions = loaded?;
+        let initial = initial_connection(args, &saved_sessions, launched)?;
+        return Ok(GuiStart {
+            initial,
+            sessions: Ok(saved_sessions),
+        });
+    }
+    match loaded {
+        Ok(saved_sessions) => {
+            let initial = initial_connection(args, &saved_sessions, None)?;
+            Ok(GuiStart {
+                initial,
+                sessions: Ok(saved_sessions),
+            })
+        }
+        Err(error) => {
+            let initial = initial_connection(args, &[], None)?;
+            Ok(GuiStart {
+                initial,
+                sessions: Err(error.to_string()),
+            })
+        }
+    }
+}
+
+fn initial_connection(
+    args: &Args,
+    saved_sessions: &[sessions::Session],
+    launched: Option<sessions::SavedLaunch>,
+) -> Result<Option<connection::ConnectionParams>> {
+    let selected_session = launched
+        .as_ref()
+        .map(|launch| sessions::open_saved_launch(saved_sessions, launch))
+        .transpose()?;
+    if let Some((saved, identity)) = selected_session {
+        return Ok(Some(connection::ConnectionParams {
+            host: saved.host.clone(),
+            port: saved.port,
+            username: args.username.clone().or_else(|| saved.username.clone()),
+            password: args
+                .password
+                .clone()
+                .or_else(|| (!saved.password.is_empty()).then(|| saved.password.clone())),
+            source_session: Some(identity),
+        }));
+    }
+    Ok(args.host.clone().map(|host| {
+        let saved =
+            sessions::for_endpoint(saved_sessions, &host, args.port, args.username.as_deref());
+        let username = args
+            .username
+            .clone()
+            .or_else(|| saved.and_then(|session| session.username.clone()));
+        let password = args.password.clone().or_else(|| {
+            saved
+                .filter(|session| !session.password.is_empty())
+                .map(|session| session.password.clone())
+        });
+        connection::ConnectionParams {
+            host,
+            port: args.port,
+            username,
+            password,
+            source_session: saved.map(|session| session.identity(saved_sessions)),
+        }
+    }))
 }
 
 /// Connect over SSH/SFTP without a GUI and list the home directory.
@@ -593,5 +641,36 @@ mod cli_tests {
         .unwrap();
         let launch = saved_launch(&complete).unwrap().unwrap();
         assert_eq!(launch.account.unwrap().port, 5901);
+    }
+
+    #[test]
+    fn ordinary_startup_keeps_an_unreadable_session_file_in_the_gui() {
+        let unreadable = Err(anyhow::anyhow!("sessions file is unreadable"));
+        let plain = Args::try_parse_from(["ironvnc"]).unwrap();
+        let start = gui_start_from(&plain, unreadable).unwrap_or_else(|error| panic!("{error}"));
+        let error = start.sessions.unwrap_err();
+        assert!(error.contains("unreadable"));
+        assert!(start.initial.is_none());
+
+        let host = Args::try_parse_from(["ironvnc", "--host", "desktop.example", "--port", "5901"])
+            .unwrap();
+        let start = gui_start_from(&host, Err(anyhow::anyhow!("sessions file is unreadable")))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let Err(error) = start.sessions else {
+            panic!("ordinary startup returned a session list");
+        };
+        assert!(error.contains("unreadable"));
+        let Some(initial) = start.initial else {
+            panic!("host startup did not open a connection");
+        };
+        assert_eq!(initial.host, "desktop.example");
+        assert_eq!(initial.port, 5901);
+        assert!(initial.password.is_none());
+
+        let saved = Args::try_parse_from(["ironvnc", "--session", "A"]).unwrap();
+        match gui_start_from(&saved, Err(anyhow::anyhow!("sessions file is unreadable"))) {
+            Err(error) => assert!(error.to_string().contains("unreadable")),
+            Ok(_) => panic!("a saved-session launch continued without a session file"),
+        }
     }
 }

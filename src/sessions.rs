@@ -88,6 +88,14 @@ impl SessionIdentity {
         self.id.clear();
         self
     }
+
+    fn bound_id(&self) -> Option<&str> {
+        if self.shared_id || self.id.is_empty() {
+            None
+        } else {
+            Some(self.id.as_str())
+        }
+    }
 }
 
 impl SessionIdentity {
@@ -100,7 +108,7 @@ impl SessionIdentity {
         if !self.id.is_empty() {
             // A label can change while connecting. An endpoint or account
             // edit invalidates this in-flight connection's credential snapshot.
-            // `id` is set only when it identified exactly one row at bind time.
+            // The caller must already have required this ID to occur once.
             self.id == session.id
                 && self.host == session.host
                 && self.port == session.port
@@ -514,6 +522,15 @@ pub fn remember_connection(
     password: &str,
     source: Option<&SessionIdentity>,
 ) -> bool {
+    // Uniqueness was true at connection start. The reloaded list can share
+    // the ID, and the old password can then match only the sibling.
+    if let Some(identity) = source {
+        if let Some(id) = identity.bound_id() {
+            if id_is_duplicated(sessions, id) {
+                return false;
+            }
+        }
+    }
     let mut matches = sessions.iter().enumerate().filter(|(_, s)| {
         source.map_or_else(
             || s.host == host && s.port == port && s.username == username,
@@ -1119,6 +1136,40 @@ mod tests {
             Some(&identity),
         ));
         assert_eq!(loaded, before);
+    }
+
+    #[test]
+    fn duplicate_id_at_writeback_does_not_update_the_sibling() {
+        let mut selected = account("Selected", "alice", "original");
+        selected.id = "shared-at-writeback".into();
+        let identity = selected.identity(std::slice::from_ref(&selected));
+        let mut changed = selected.clone();
+        changed.password = "changed-on-disk".into();
+        let mut sibling = account("Sibling", "alice", "original");
+        sibling.id = selected.id.clone();
+        let mut sessions = vec![changed, sibling];
+        assert!(!remember_connection(
+            &mut sessions,
+            "desktop.example",
+            5900,
+            Some("alice".into()),
+            "typed password",
+            Some(&identity),
+        ));
+        assert_eq!(sessions[0].password, "changed-on-disk");
+        assert_eq!(sessions[1].password, "original");
+        assert_eq!(sessions[1].name, "Sibling");
+
+        let mut unique = vec![selected];
+        assert!(remember_connection(
+            &mut unique,
+            "desktop.example",
+            5900,
+            Some("alice".into()),
+            "typed password",
+            Some(&identity),
+        ));
+        assert_eq!(unique[0].password, "typed password");
     }
 
     #[test]
