@@ -611,7 +611,9 @@ fn conflicting_password_edit_does_not_save_or_connect() {
     let mut updated = baseline.clone();
     updated.password = "remote-password".into();
     app.replace_sessions(vec![updated]);
-    assert!(!app.save_session_form());
+    assert!(app
+        .save_and_connect_index(|_| panic!("writer must not run"))
+        .is_none());
     assert_eq!(app.sessions[0].name, baseline.name);
     assert_eq!(app.sessions[0].password, "remote-password");
     assert!(app.status_msg.starts_with("Error"));
@@ -633,7 +635,9 @@ fn auth_credentials_are_not_sent_to_the_edited_host() {
     app.sf_password = "password-b".into();
     app.sessions[0].username = Some("alice".into());
     app.sessions[0].password = "password-a".into();
-    assert!(!app.save_session_form());
+    assert!(app
+        .save_and_connect_index(|_| panic!("writer must not run"))
+        .is_none());
     assert_eq!(app.sessions[0].host, baseline.host);
     assert_eq!(app.sessions[0].username.as_deref(), Some("alice"));
     assert_eq!(app.sessions[0].password, "password-a");
@@ -655,10 +659,28 @@ fn failed_session_reload_keeps_the_list_and_editor() {
     assert_eq!(app.sf_name, "Unsaved label");
     assert!(app.sf_baseline.is_some());
     assert!(app.status_msg.starts_with("Error"));
+    assert!(!app.sessions_writable);
     assert!(app.reload_sessions_from(Ok(Vec::new())));
     assert!(app.sessions.is_empty());
     assert_eq!(app.sf_editing, None);
     assert!(app.sf_baseline.is_none());
+    assert!(app.sessions_writable);
+}
+
+#[test]
+fn failed_reload_blocks_save_delete_and_ssh_user_updates() {
+    let mut app = session_editor(2, 0);
+    let before = app.sessions.clone();
+    app.current_host = before[0].host.clone();
+    assert!(!app.reload_sessions_from(Err("malformed JSON".into())));
+    assert!(!app.sessions_writable);
+    assert!(app
+        .save_and_connect_index(|_| panic!("writer must not run"))
+        .is_none());
+    assert!(!app.delete_saved_session(0));
+    assert!(!app.store_ssh_user("other-ssh".into()));
+    assert_eq!(app.sessions, before);
+    assert!(app.status_msg.contains("Reload"));
 }
 
 #[test]
@@ -700,7 +722,9 @@ fn missing_session_list_cannot_replace_saved_rows() {
     app.sf_name = "Draft".into();
     app.sf_host = "desktop.example".into();
     app.sf_password = "secret".into();
-    assert!(!app.save_session_form());
+    assert!(app
+        .save_and_connect_index(|_| panic!("writer must not run"))
+        .is_none());
     assert!(app.sessions.is_empty());
     assert_eq!(app.sf_name, "Draft");
     assert!(app.status_msg.contains("Reload"));

@@ -96,6 +96,19 @@ impl SessionIdentity {
             Some(self.id.as_str())
         }
     }
+
+    fn is_empty_legacy(&self) -> bool {
+        self.id.is_empty() && !self.shared_id
+    }
+
+    fn matches_empty_account(&self, session: &Session) -> bool {
+        self.is_empty_legacy()
+            && session.id.is_empty()
+            && self.name == session.name
+            && self.host == session.host
+            && self.port == session.port
+            && self.username == session.username
+    }
 }
 
 impl SessionIdentity {
@@ -529,6 +542,26 @@ pub fn remember_connection(
             if id_is_duplicated(sessions, id) {
                 return false;
             }
+        } else if identity.is_empty_legacy() {
+            // Count name and account matches before the password snapshot.
+            // A sibling that kept the old password must not be the only hit.
+            let index = {
+                let mut rows = sessions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, session)| identity.matches_empty_account(session));
+                let Some((index, _)) = rows.next() else {
+                    return false;
+                };
+                if rows.next().is_some() {
+                    return false;
+                }
+                index
+            };
+            if !identity.matches(&sessions[index]) {
+                return false;
+            }
+            return store_remembered_credentials(sessions, index, username, password);
         }
     }
     let mut matches = sessions.iter().enumerate().filter(|(_, s)| {
@@ -542,22 +575,7 @@ pub fn remember_connection(
         return false;
     }
     if let Some(i) = index {
-        let mut changed = false;
-        if sessions[i].id.is_empty() {
-            let id = unique_session_id(sessions, Some(i), "");
-            sessions[i].id = id;
-            changed = true;
-        }
-        let session = &mut sessions[i];
-        if session.username != username {
-            session.username = username;
-            changed = true;
-        }
-        if !password.is_empty() && session.password != password {
-            session.password = password.to_string();
-            changed = true;
-        }
-        changed
+        store_remembered_credentials(sessions, i, username, password)
     } else if source.is_none() {
         insert_session(
             sessions,
@@ -576,6 +594,30 @@ pub fn remember_connection(
         // The selected session was deleted/changed while connecting.
         false
     }
+}
+
+fn store_remembered_credentials(
+    sessions: &mut [Session],
+    index: usize,
+    username: Option<String>,
+    password: &str,
+) -> bool {
+    let mut changed = false;
+    if sessions[index].id.is_empty() {
+        let id = unique_session_id(sessions, Some(index), "");
+        sessions[index].id = id;
+        changed = true;
+    }
+    let session = &mut sessions[index];
+    if session.username != username {
+        session.username = username;
+        changed = true;
+    }
+    if !password.is_empty() && session.password != password {
+        session.password = password.to_string();
+        changed = true;
+    }
+    changed
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -650,14 +692,50 @@ pub fn save(sessions: &[Session]) -> Result<()> {
         sessions: sessions.to_vec(),
     };
     let json = serde_json::to_string_pretty(&store)?;
-    // Prefer next-to-exe; fall back to config dir only if that write fails
-    // (e.g. the exe lives in a read-only directory).
-    if let Some(p) = exe_path() {
-        if std::fs::write(&p, &json).is_ok() {
-            return Ok(());
+    save_paths(json.as_bytes(), exe_path().as_deref(), &config_path())
+}
+
+/// Write `bytes` to the primary sessions file, or to `fallback` only when a
+/// later load would read that fallback. A primary file that remains in place
+/// hides the fallback, so a failed replacement is an error.
+fn save_paths(
+    bytes: &[u8],
+    primary: Option<&std::path::Path>,
+    fallback: &std::path::Path,
+) -> Result<()> {
+    if let Some(path) = primary {
+        match write_atomic(path, bytes) {
+            Ok(()) => return Ok(()),
+            Err(error) if path.exists() => return Err(error),
+            Err(_) => {}
         }
     }
-    std::fs::write(config_path(), json)?;
+    if let Some(parent) = fallback.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_atomic(fallback, bytes)
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("sessions file has no name"))?;
+    let temp = parent.join(format!(
+        ".{}.{}.tmp",
+        file_name.to_string_lossy(),
+        std::process::id()
+    ));
+    if let Err(error) = std::fs::write(&temp, bytes) {
+        return Err(anyhow::anyhow!("sessions file is unwritable: {error}"));
+    }
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(anyhow::anyhow!("sessions file is unwritable: {error}"));
+    }
     Ok(())
 }
 
@@ -1170,6 +1248,67 @@ mod tests {
             Some(&identity),
         ));
         assert_eq!(unique[0].password, "typed password");
+    }
+
+    #[test]
+    fn empty_id_writeback_does_not_update_the_sibling_that_kept_the_password() {
+        let mut selected = account("A", "alice", "original");
+        selected.id.clear();
+        let identity = selected.identity(std::slice::from_ref(&selected));
+        let mut changed = selected.clone();
+        changed.password = "changed-on-disk".into();
+        let mut sibling = account("A", "alice", "original");
+        sibling.id.clear();
+        let mut sessions = vec![changed, sibling];
+        assert!(!remember_connection(
+            &mut sessions,
+            "desktop.example",
+            5900,
+            Some("alice".into()),
+            "typed password",
+            Some(&identity),
+        ));
+        assert_eq!(sessions[0].password, "changed-on-disk");
+        assert!(sessions[0].id.is_empty());
+        assert_eq!(sessions[1].password, "original");
+        assert!(sessions[1].id.is_empty());
+        assert_eq!(sessions[1].name, "A");
+    }
+
+    #[test]
+    fn primary_save_does_not_succeed_when_its_replacement_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-save-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("sessions.json");
+        let original = r#"{"sessions":[{"name":"Kept","host":"desktop.example","port":5900,"password":"old secret"}]}"#;
+        std::fs::write(&primary, original).unwrap();
+        let fallback_dir = dir.join("config");
+        std::fs::create_dir_all(&fallback_dir).unwrap();
+        let fallback = fallback_dir.join("sessions.json");
+        let saved = vec![account("New", "alice", "new secret")];
+        let bytes = serde_json::to_string_pretty(&Store { sessions: saved }).unwrap();
+        save_paths(bytes.as_bytes(), Some(&primary), &fallback).unwrap();
+        let loaded = parse_sessions(&std::fs::read_to_string(&primary).unwrap()).unwrap();
+        assert_eq!(loaded[0].name, "New");
+        assert_eq!(loaded[0].password, "new secret");
+        assert!(dir.read_dir().unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")));
+
+        std::fs::remove_file(&primary).unwrap();
+        std::fs::create_dir(&primary).unwrap();
+        let blocked = vec![account("Blocked", "alice", "blocked secret")];
+        let blocked_bytes = serde_json::to_string_pretty(&Store { sessions: blocked }).unwrap();
+        assert!(save_paths(blocked_bytes.as_bytes(), Some(&primary), &fallback).is_err());
+        assert!(primary.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -349,7 +349,7 @@ impl VncApp {
             let fresh = match sessions::load() {
                 Ok(fresh) => fresh,
                 Err(error) => {
-                    self.status_msg = format!("Error: {error}");
+                    self.reload_sessions_from(Err(error.to_string()));
                     return;
                 }
             };
@@ -815,11 +815,12 @@ impl VncApp {
             self.ssh_pass.clear();
             // Remember the SSH username on the matching saved session.
             let host = self.current_host.clone();
-            if let Some(s) = self.sessions.iter_mut().find(|s| s.host == host) {
-                if s.ssh_user != user {
-                    s.ssh_user = user;
-                    let _ = sessions::save(&self.sessions);
-                }
+            let user_changed = self
+                .sessions
+                .iter()
+                .any(|session| session.host == host && session.ssh_user != user);
+            if user_changed {
+                let _ = self.store_ssh_user(user);
             }
         }
         if !self.transfer_status.is_empty() {
@@ -1017,7 +1018,7 @@ impl VncApp {
         let fresh = match sessions::load() {
             Ok(fresh) => fresh,
             Err(error) => {
-                self.status_msg = format!("Error: {error}");
+                self.reload_sessions_from(Err(error.to_string()));
                 return;
             }
         };
@@ -1030,7 +1031,7 @@ impl VncApp {
             &self.current_password,
             self.current_source_session.as_ref(),
         ) {
-            let _ = sessions::save(&self.sessions);
+            let _ = self.write_sessions();
         }
     }
 
@@ -1042,6 +1043,7 @@ impl VncApp {
                 true
             }
             Err(error) => {
+                self.sessions_writable = false;
                 self.status_msg = format!("Error: {error}");
                 false
             }
@@ -1189,6 +1191,9 @@ impl VncApp {
 
                 ui.horizontal(|ui| {
                     let can = !self.sf_host.is_empty();
+                    if ui.button("Reload").clicked() {
+                        self.reload_saved_sessions();
+                    }
                     if ui.add_enabled(can, egui::Button::new("Save")).clicked() {
                         self.save_session_form();
                     }
@@ -1220,9 +1225,9 @@ impl VncApp {
             }
         }
         if let Some(i) = delete_idx {
-            self.remove_session(i);
-            connect_idx = Self::session_index_after_removal(connect_idx, i);
-            let _ = sessions::save(&self.sessions);
+            if self.delete_saved_session(i) {
+                connect_idx = Self::session_index_after_removal(connect_idx, i);
+            }
         }
         if let Some(i) = connect_idx {
             self.connect_saved_session(i);
@@ -1239,6 +1244,69 @@ impl VncApp {
                 Some(i)
             }
         })
+    }
+
+    fn delete_saved_session(&mut self, index: usize) -> bool {
+        if !self.sessions_writable {
+            self.block_session_write();
+            return false;
+        }
+        let len = self.sessions.len();
+        self.remove_session(index);
+        if self.sessions.len() == len {
+            return false;
+        }
+        self.write_sessions()
+    }
+
+    fn store_ssh_user(&mut self, user: String) -> bool {
+        if !self.sessions_writable {
+            self.block_session_write();
+            return false;
+        }
+        let host = self.current_host.clone();
+        let Some(index) = self
+            .sessions
+            .iter()
+            .position(|session| session.host == host)
+        else {
+            return false;
+        };
+        if self.sessions[index].ssh_user == user {
+            return true;
+        }
+        self.sessions[index].ssh_user = user;
+        self.write_sessions()
+    }
+
+    fn write_sessions(&mut self) -> bool {
+        if !self.sessions_writable {
+            self.block_session_write();
+            return false;
+        }
+        match sessions::save(&self.sessions) {
+            Ok(()) => true,
+            Err(error) => {
+                self.status_msg = format!("Error: {error}");
+                false
+            }
+        }
+    }
+
+    fn block_session_write(&mut self) {
+        self.status_msg =
+            "Error: Saved sessions could not be read. Reload them before saving.".to_string();
+    }
+
+    fn reload_saved_sessions(&mut self) {
+        match sessions::load() {
+            Ok(fresh) => {
+                self.reload_sessions_from(Ok(fresh));
+            }
+            Err(error) => {
+                self.reload_sessions_from(Err(error.to_string()));
+            }
+        }
     }
 
     fn remove_session(&mut self, index: usize) {
@@ -1275,8 +1343,7 @@ impl VncApp {
 
     fn save_sessions_with(&mut self, write: impl FnOnce(&[Session]) -> Result<(), String>) -> bool {
         if !self.sessions_writable {
-            self.status_msg =
-                "Error: Saved sessions could not be read. Reload them before saving.".to_string();
+            self.block_session_write();
             return false;
         }
         let Some(staged) = self.stage_session_form() else {
@@ -1389,6 +1456,9 @@ impl VncApp {
             if self.sessions.is_empty() {
                 ui.label("Enter a host above and press Connect. Connections are saved here automatically.");
                 ui.add_space(16.0);
+                if !self.sessions_writable && ui.button("Reload sessions").clicked() {
+                    self.reload_saved_sessions();
+                }
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(format!(
