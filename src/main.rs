@@ -102,8 +102,9 @@ struct Args {
     #[arg(long, hide = true)]
     expect_id: Option<String>,
 
-    /// Private snapshot of the row a shared-ID launch must still match.
-    #[arg(long, hide = true)]
+    /// Inherited pipe holding the row a shared-ID launch must still match.
+    /// This is a file descriptor, not a path.
+    #[arg(long = "session-snapshot-fd", hide = true)]
     session_snapshot: Option<String>,
 }
 

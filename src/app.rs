@@ -312,6 +312,7 @@ impl VncApp {
     /// command line — the child loads the password from the saved sessions file.
     /// Launch a new instance (window) of this app with the given args.
     fn spawn_window(args: &[&str]) {
+        sessions::prepare_inherited_snapshot(args);
         if let Ok(exe) = std::env::current_exe() {
             let mut cmd = std::process::Command::new(exe);
             cmd.args(args);
@@ -324,6 +325,9 @@ impl VncApp {
             }
             let _ = cmd.spawn();
         }
+        // The child inherited its own copy, or spawn failed. Either way the
+        // parent's pipe end must close so the password is not left open.
+        sessions::close_inherited_snapshot(args);
     }
 
     /// Open a saved session in its own window. Passing the session key (not the

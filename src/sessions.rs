@@ -211,7 +211,7 @@ pub struct SavedLaunch {
     pub expect_empty_id: bool,
     /// A shared ID from the parent. The named row must still have this ID.
     pub expect_id: Option<String>,
-    /// Private file holding the row a shared-ID launch must still match.
+    /// Inherited pipe holding the row a shared-ID launch must still match.
     pub snapshot: Option<String>,
 }
 
@@ -388,7 +388,7 @@ pub fn session_window_args(sessions: &[Session], session: &Session) -> Option<Ve
         let snapshot = write_launch_snapshot(session)?;
         args.push("--expect-id".to_string());
         args.push(session.id.clone());
-        args.push("--session-snapshot".to_string());
+        args.push("--session-snapshot-fd".to_string());
         args.push(snapshot);
     }
     if id_is_duplicated(sessions, &session.id) {
@@ -416,29 +416,158 @@ fn launch_account_args(session: &Session) -> Vec<String> {
     args
 }
 
-fn read_launch_snapshot(path: Option<&str>) -> Result<Option<Session>> {
-    let Some(path) = path else {
+fn read_launch_snapshot(fd: Option<&str>) -> Result<Option<Session>> {
+    let Some(fd) = fd else {
         return Ok(None);
     };
-    let bytes = std::fs::read(path)
-        .map_err(|error| anyhow::anyhow!("Saved session snapshot is missing: {error}"));
-    let _ = std::fs::remove_file(path);
-    Ok(Some(serde_json::from_slice(&bytes?)?))
+    let fd: i64 = fd
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Saved session snapshot is not an open pipe"))?;
+    if fd < 3 {
+        anyhow::bail!("Saved session snapshot is not an open pipe");
+    }
+    let bytes = read_inherited_pipe(fd)
+        .map_err(|error| anyhow::anyhow!("Saved session snapshot is missing: {error}"))?;
+    Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
 fn write_launch_snapshot(session: &Session) -> Option<String> {
-    let path = std::env::temp_dir().join(format!(
-        "ironvnc-launch-{}-{}.json",
-        std::process::id(),
-        rand::random::<u128>()
-    ));
     let bytes = serde_json::to_vec(session).ok()?;
-    let file = create_private(&path).ok()?;
-    if write_private(file, &bytes).is_err() {
-        let _ = std::fs::remove_file(&path);
+    let (reader, mut writer) = std::io::pipe().ok()?;
+    use std::io::Write;
+    if writer.write_all(&bytes).is_err() {
         return None;
     }
-    Some(path.display().to_string())
+    drop(writer);
+    Some(raw_pipe_reader(reader).to_string())
+}
+
+fn raw_pipe_reader(reader: std::io::PipeReader) -> i64 {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        reader.into_raw_fd() as i64
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        reader.into_raw_handle() as isize as i64
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        drop(reader);
+        -1
+    }
+}
+
+pub fn prepare_inherited_snapshot(args: &[impl AsRef<str>]) {
+    if let Some(fd) = snapshot_fd_number(args) {
+        allow_snapshot_inheritance(fd);
+    }
+}
+
+pub fn close_inherited_snapshot(args: &[impl AsRef<str>]) {
+    if let Some(fd) = snapshot_fd_number(args) {
+        close_raw_pipe(fd);
+    }
+}
+
+fn snapshot_fd_number(args: &[impl AsRef<str>]) -> Option<i64> {
+    let mut args = args.iter().map(|arg| arg.as_ref());
+    while let Some(arg) = args.next() {
+        if arg == "--session-snapshot-fd" {
+            return args
+                .next()
+                .and_then(|value| value.parse().ok())
+                .filter(|fd| *fd >= 3);
+        }
+    }
+    None
+}
+
+fn read_inherited_pipe(fd: i64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        return Ok(bytes);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::FromRawHandle;
+        let mut file =
+            unsafe { std::fs::File::from_raw_handle(fd as isize as *mut std::ffi::c_void) };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        return Ok(bytes);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = fd;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "snapshot pipes are unavailable",
+        ))
+    }
+}
+
+fn allow_snapshot_inheritance(fd: i64) {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+        const F_GETFD: i32 = 1;
+        const F_SETFD: i32 = 2;
+        const FD_CLOEXEC: i32 = 1;
+        let flags = unsafe { fcntl(fd as i32, F_GETFD) };
+        if flags >= 0 {
+            unsafe {
+                fcntl(fd as i32, F_SETFD, flags & !FD_CLOEXEC);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+        }
+        const HANDLE_FLAG_INHERIT: u32 = 1;
+        unsafe {
+            SetHandleInformation(
+                fd as isize as *mut std::ffi::c_void,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            );
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = fd;
+    }
+}
+
+fn close_raw_pipe(fd: i64) {
+    #[cfg(unix)]
+    unsafe {
+        use std::os::fd::FromRawFd;
+        drop(std::fs::File::from_raw_fd(fd as i32));
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::FromRawHandle;
+        drop(std::fs::File::from_raw_handle(
+            fd as isize as *mut std::ffi::c_void,
+        ));
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = fd;
+    }
 }
 
 pub fn new_id() -> String {
@@ -715,8 +844,11 @@ fn load_from(
 ) -> Result<Vec<Session>> {
     if let Some(path) = primary {
         if !belongs_to_other_user(path)? {
-            if let Some(sessions) = read_session_file(path)? {
-                return Ok(sessions);
+            match read_session_file(path) {
+                Ok(Some(sessions)) => return Ok(sessions),
+                Ok(None) => {}
+                Err(error) if permission_denied(&error) => {}
+                Err(error) => return Err(error),
             }
         }
     }
@@ -868,10 +1000,17 @@ fn current_uid() -> u32 {
 }
 
 /// `Ok(None)` is a missing file. A read or parse error is not an empty list.
+fn permission_denied(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 fn read_session_file(path: &std::path::Path) -> Result<Option<Vec<Session>>> {
     match std::fs::read_to_string(path) {
         Ok(content) => Ok(Some(parse_sessions(&content)?)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(error.into()),
         Err(error) => Err(anyhow::anyhow!("sessions file is unreadable: {error}")),
     }
 }
@@ -894,10 +1033,22 @@ pub fn save(sessions: &[Session]) -> Result<()> {
     };
     let json = serde_json::to_string_pretty(&store)?;
     let primary = match exe_path() {
-        Some(path) if !belongs_to_other_user(&path)? => Some(path),
+        Some(path) if use_primary_for_save(&path)? => Some(path),
         _ => None,
     };
     save_paths(json.as_bytes(), primary.as_deref(), &config_path())
+}
+
+fn use_primary_for_save(path: &std::path::Path) -> Result<bool> {
+    if belongs_to_other_user(path)? {
+        return Ok(false);
+    }
+    match std::fs::File::open(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+        Err(error) => Err(anyhow::anyhow!("sessions file is unreadable: {error}")),
+    }
 }
 
 /// Write `bytes` to the primary sessions file, or to `fallback` only when a
@@ -909,24 +1060,50 @@ fn save_paths(
     fallback: &std::path::Path,
 ) -> Result<()> {
     if let Some(path) = primary {
-        match write_atomic(path, bytes) {
-            Ok(()) => return Ok(()),
-            Err(write_error) => match path.try_exists() {
-                Ok(true) => return Err(write_error),
-                Ok(false) => {}
-                Err(error) => {
-                    return Err(anyhow::anyhow!("sessions file is unreadable: {error}"));
-                }
-            },
+        if publish_primary(path, bytes)? {
+            return Ok(());
         }
     }
     if let Some(parent) = fallback.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    write_atomic(fallback, bytes)
+    write_atomic(fallback, bytes, true)
 }
 
-fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+/// `Ok(true)` means `bytes` is now the primary file. `Ok(false)` means the
+/// primary belongs to someone else and the caller should use the personal store.
+fn publish_primary(path: &std::path::Path, bytes: &[u8]) -> Result<bool> {
+    match path.try_exists() {
+        Ok(false) => match write_atomic(path, bytes, false) {
+            Ok(()) => Ok(true),
+            Err(error) if already_exists(&error) => contended_primary(path, bytes),
+            Err(_) => match path.try_exists() {
+                Ok(false) | Err(_) => Ok(false),
+                Ok(true) => contended_primary(path, bytes),
+            },
+        },
+        Ok(true) => contended_primary(path, bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(false),
+        Err(error) => Err(anyhow::anyhow!("sessions file is unreadable: {error}")),
+    }
+}
+
+fn contended_primary(path: &std::path::Path, bytes: &[u8]) -> Result<bool> {
+    if belongs_to_other_user(path)? {
+        Ok(false)
+    } else {
+        write_atomic(path, bytes, true)?;
+        Ok(true)
+    }
+}
+
+fn already_exists(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists)
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -948,11 +1125,64 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&temp);
         return Err(anyhow::anyhow!("sessions file is unwritable: {error}"));
     }
-    if let Err(error) = std::fs::rename(&temp, path) {
+    let installed = if replace {
+        std::fs::rename(&temp, path)
+    } else {
+        install_without_replace(&temp, path)
+    };
+    if let Err(error) = installed {
         let _ = std::fs::remove_file(&temp);
-        return Err(anyhow::anyhow!("sessions file is unwritable: {error}"));
+        return Err(error.into());
     }
     Ok(())
+}
+
+fn install_without_replace(temp: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let from = std::ffi::CString::new(temp.as_os_str().as_bytes())
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+        let to = std::ffi::CString::new(dest.as_os_str().as_bytes())
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+        unsafe extern "C" {
+            fn link(from: *const i8, to: *const i8) -> i32;
+        }
+        let rc = unsafe { link(from.as_ptr(), to.as_ptr()) };
+        let error = std::io::Error::last_os_error();
+        let _ = std::fs::remove_file(temp);
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+        let mut from: Vec<u16> = temp.as_os_str().encode_wide().collect();
+        from.push(0);
+        let mut to: Vec<u16> = dest.as_os_str().encode_wide().collect();
+        to.push(0);
+        let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+        if moved == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (temp, dest);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "exclusive publish is unavailable",
+        ))
+    }
 }
 
 fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
@@ -1149,7 +1379,11 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn create_windows_file_without_read(path: &std::path::Path) -> std::io::Result<()> {
+    fn create_windows_file_without_read(
+        path: &std::path::Path,
+        sddl_text: &str,
+        access: u32,
+    ) -> std::io::Result<()> {
         use std::os::windows::ffi::OsStrExt;
 
         #[repr(C)]
@@ -1183,9 +1417,8 @@ mod tests {
             fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
         }
 
-        // Owner may write this handle and delete the file later, but cannot
-        // read the contents or the owner SID.
-        let sddl: Vec<u16> = "D:P(A;;GWSD;;;OW)\0".encode_utf16().collect();
+        let mut sddl: Vec<u16> = sddl_text.encode_utf16().collect();
+        sddl.push(0);
         let mut descriptor = std::ptr::null_mut();
         let converted = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -1208,7 +1441,7 @@ mod tests {
         let handle = unsafe {
             CreateFileW(
                 wide.as_ptr(),
-                0x4000_0000,
+                access,
                 0,
                 &security,
                 1,
@@ -1245,26 +1478,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let primary = dir.join("sessions.json");
-        create_windows_file_without_read(&primary).unwrap();
+        create_windows_file_without_read(&primary, "D:P(A;;RCSDWD;;;OW)", 0x0007_0000).unwrap();
         let personal = dir.join("personal.json");
         let personal_body = r#"{"sessions":[{"name":"Mine","host":"desktop.example","port":5900,"password":"mine","id":"","username":null,"ssh_user":""}]}"#;
         std::fs::write(&personal, personal_body).unwrap();
         let loaded = load_from(Some(&primary), &personal).expect("personal store is readable");
         assert_eq!(loaded[0].name, "Mine");
         assert_eq!(loaded[0].password, "mine");
+        assert!(
+            !belongs_to_other_user(&primary).unwrap(),
+            "owner query must succeed when READ_CONTROL is granted"
+        );
+        assert!(!use_primary_for_save(&primary).unwrap());
         let updated = serde_json::to_vec(&Store {
             sessions: vec![account("Mine", "alice", "updated")],
         })
         .unwrap();
-        let target = if belongs_to_other_user(&primary).unwrap() {
-            None
-        } else {
-            Some(primary.as_path())
-        };
-        save_paths(&updated, target, &personal).unwrap();
+        save_paths(&updated, None, &personal).unwrap();
         let personal_sessions =
             parse_sessions(&std::fs::read_to_string(&personal).unwrap()).unwrap();
         assert_eq!(personal_sessions[0].password, "updated");
+        let _ = std::fs::remove_file(&primary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ownership_query_denial_uses_the_personal_store() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-win-owner-query-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("sessions.json");
+        // DELETE only: the owner query itself is denied.
+        create_windows_file_without_read(&primary, "D:P(A;;SD;;;OW)", 0x0001_0000).unwrap();
+        let personal = dir.join("personal.json");
+        let personal_body = r#"{"sessions":[{"name":"Mine","host":"desktop.example","port":5900,"password":"mine","id":"","username":null,"ssh_user":""}]}"#;
+        std::fs::write(&personal, personal_body).unwrap();
+        assert!(belongs_to_other_user(&primary).unwrap());
+        let loaded = load_from(Some(&primary), &personal).expect("personal store is readable");
+        assert_eq!(loaded[0].password, "mine");
+        assert!(!use_primary_for_save(&primary).unwrap());
         let _ = std::fs::remove_file(&primary);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1675,7 +1932,7 @@ mod tests {
         sibling.id = "shared".into();
         let argv = session_window_args(&[selected.clone(), sibling.clone()], &selected).unwrap();
         assert!(argv.iter().any(|arg| arg == "--no-session-writeback"));
-        assert!(argv.iter().any(|arg| arg == "--session-snapshot"));
+        assert!(argv.iter().any(|arg| arg == "--session-snapshot-fd"));
         let launch = saved_launch_from_argv(&argv);
         sibling.name = "A".into();
         let child = vec![sibling.clone()];
@@ -1683,6 +1940,79 @@ mod tests {
         assert_eq!(child[0].password, "sibling secret");
         assert_eq!(child[0].name, "A");
         assert_eq!(child[0].id, "shared");
+    }
+
+    #[test]
+    fn snapshot_argument_does_not_delete_a_document() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-snapshot-doc-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let document = dir.join("notes.txt");
+        std::fs::write(&document, b"keep-me").unwrap();
+        let launch = SavedLaunch {
+            id: None,
+            key: Some("A".into()),
+            expected_name: Some("A".into()),
+            account: None,
+            no_writeback: true,
+            expect_empty_id: false,
+            expect_id: Some("shared".into()),
+            snapshot: Some(document.display().to_string()),
+        };
+        assert!(open_saved_launch(&[], &launch).is_err());
+        assert_eq!(std::fs::read(&document).unwrap(), b"keep-me");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_a_snapshot_pipe_leaves_no_password_file() {
+        let mut selected = account("A", "alice", "selected secret");
+        selected.id = "shared".into();
+        let mut sibling = account("B", "alice", "sibling secret");
+        sibling.id = "shared".into();
+        let argv = session_window_args(&[selected.clone(), sibling], &selected).unwrap();
+        assert!(argv.iter().any(|arg| arg == "--session-snapshot-fd"));
+        assert!(!argv.iter().any(|arg| arg.contains("selected secret")));
+        close_inherited_snapshot(&argv);
+        #[cfg(unix)]
+        {
+            let fd = snapshot_fd_number(&argv).unwrap() as i32;
+            unsafe extern "C" {
+                fn fcntl(fd: i32, cmd: i32) -> i32;
+            }
+            assert_eq!(unsafe { fcntl(fd, 1) }, -1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn noreplace_publish_does_not_clobber_an_existing_session_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "ironvnc-noreplace-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("shared");
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("sessions.json");
+        std::fs::write(&primary, b"first-user-secret").unwrap();
+        let error = write_atomic(&primary, b"second-user-secret", false).unwrap_err();
+        assert!(already_exists(&error));
+        assert_eq!(std::fs::read(&primary).unwrap(), b"first-user-secret");
+        let personal = root.join("personal.json");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let saved = save_paths(b"second-user-secret", Some(&primary), &personal);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(saved.is_ok());
+        assert_eq!(std::fs::read(&primary).unwrap(), b"first-user-secret");
+        assert_eq!(std::fs::read(&personal).unwrap(), b"second-user-secret");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1925,8 +2255,9 @@ mod tests {
         let fallback = dir.join("fallback.json");
         let result = save_paths(br#"{"sessions":[]}"#, Some(&primary), &fallback);
         std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(result.is_err());
-        assert!(!fallback.exists());
+        assert!(result.is_ok());
+        assert_eq!(std::fs::read(&primary).unwrap(), b"{}");
+        assert_eq!(std::fs::read(&fallback).unwrap(), br#"{"sessions":[]}"#);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2156,7 +2487,7 @@ mod tests {
                     continue;
                 }
                 "--expect-id" => launch.expect_id = value.map(str::to_string),
-                "--session-snapshot" => launch.snapshot = value.map(str::to_string),
+                "--session-snapshot-fd" => launch.snapshot = value.map(str::to_string),
                 _ => {}
             }
             index += if value.is_some() && (arg.starts_with("--session") || arg == "--expect-id") {
