@@ -73,7 +73,20 @@ fn merge_session_edit(
     baseline: &Session,
     form: &Session,
     current: &Session,
-) -> (Session, Option<String>) {
+) -> Result<(Session, Option<String>), String> {
+    let user_connection = connection_changed(baseline, form);
+    let reload_connection = connection_changed(baseline, current);
+    let user_password = form.password != baseline.password;
+    let reload_password = current.password != baseline.password;
+    // A password from one side must not be paired with the other side's server.
+    if (user_connection && reload_password && !user_password)
+        || (reload_connection && user_password && !user_connection)
+    {
+        return Err(
+            "The password and the connection were changed separately. Choose a password before connecting."
+                .into(),
+        );
+    }
     let mut conflicts = Vec::new();
     let name = choose_field(
         &baseline.name,
@@ -103,13 +116,18 @@ fn merge_session_edit(
         "username",
         &mut conflicts,
     );
-    let password = choose_field(
-        &baseline.password,
-        &form.password,
-        &current.password,
-        "password",
-        &mut conflicts,
-    );
+    // The form password is an explicit choice for a connection the user changed.
+    let password = if user_password && user_connection && !reload_connection {
+        form.password.clone()
+    } else {
+        choose_field(
+            &baseline.password,
+            &form.password,
+            &current.password,
+            "password",
+            &mut conflicts,
+        )
+    };
     let session = Session {
         id: current.id.clone(),
         name,
@@ -127,7 +145,11 @@ fn merge_session_edit(
             conflicts.join(", ")
         ))
     };
-    (session, message)
+    Ok((session, message))
+}
+
+fn connection_changed(left: &Session, right: &Session) -> bool {
+    left.host != right.host || left.port != right.port || left.username != right.username
 }
 
 fn choose_field<'a, T: Clone + PartialEq>(
@@ -305,22 +327,20 @@ impl VncApp {
         let Some(stale) = self.sessions.get(index).cloned() else {
             return;
         };
-        let target = if self.persist_sessions {
+        if self.persist_sessions {
             let fresh = sessions::load();
-            let Some(found) = sessions::locate_launch_row(&stale, &fresh) else {
-                self.status_msg = "Error: That saved session is no longer available.".into();
-                return;
-            };
+            let args = sessions::launch_args_for_saved_row(&self.sessions, &fresh, &stale);
             self.replace_sessions(fresh);
-            self.sessions.get(found).cloned()
-        } else {
-            Some(stale)
-        };
-        let Some(target) = target else {
-            self.status_msg = "Error: That saved session is no longer available.".into();
+            match args {
+                Ok(args) => {
+                    let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+                    Self::spawn_window(&borrowed);
+                }
+                Err(message) => self.status_msg = format!("Error: {message}"),
+            }
             return;
-        };
-        if let Err(message) = Self::open_session_window(&self.sessions, &target) {
+        }
+        if let Err(message) = Self::open_session_window(&self.sessions, &stale) {
             self.status_msg = format!("Error: {message}");
         }
     }
@@ -1130,8 +1150,8 @@ impl VncApp {
                     if ui
                         .add_enabled(can, egui::Button::new("Save & Connect"))
                         .clicked()
+                        && self.save_session_form()
                     {
-                        self.save_session_form();
                         if let Some(i) = self.session_selected {
                             connect_idx = Some(i);
                         }
@@ -1190,12 +1210,15 @@ impl VncApp {
         }
     }
 
-    fn save_session_form(&mut self) {
-        self.apply_session_form();
+    fn save_session_form(&mut self) -> bool {
+        if !self.apply_session_form() {
+            return false;
+        }
         let _ = sessions::save(&self.sessions);
+        true
     }
 
-    fn apply_session_form(&mut self) {
+    fn apply_session_form(&mut self) -> bool {
         let form = Session {
             id: String::new(),
             name: self.sf_name.trim().to_string(),
@@ -1207,10 +1230,16 @@ impl VncApp {
         };
         if let Some(i) = self.sf_editing {
             let Some(current) = self.sessions.get(i).cloned() else {
-                return;
+                return false;
             };
             let (session, conflict) = if let Some(baseline) = self.sf_baseline.clone() {
-                merge_session_edit(&baseline, &form, &current)
+                match merge_session_edit(&baseline, &form, &current) {
+                    Ok(merged) => merged,
+                    Err(message) => {
+                        self.status_msg = format!("Error: {message}");
+                        return false;
+                    }
+                }
             } else {
                 (
                     Session {
@@ -1222,7 +1251,7 @@ impl VncApp {
                 )
             };
             if !sessions::replace_session_instance(&mut self.sessions, i, &current.id, session) {
-                return;
+                return false;
             }
             if let Some(conflict) = conflict {
                 self.status_msg = format!("Error: {conflict}");
@@ -1236,12 +1265,13 @@ impl VncApp {
                 self.sf_password = saved.password.clone();
                 self.sf_baseline = Some(saved);
             }
-            return;
+            return true;
         }
         let index = sessions::insert_session(&mut self.sessions, form);
         self.session_selected = Some(index);
         self.sf_editing = Some(index);
         self.sf_baseline = Some(self.sessions[index].clone());
+        true
     }
 
     // ── Start screen ──────────────────────────────────────────────────────────

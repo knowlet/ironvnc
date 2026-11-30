@@ -631,6 +631,53 @@ fn unique_id_remap_does_not_follow_a_different_account() {
 }
 
 #[test]
+fn host_edit_does_not_take_a_reloaded_password() {
+    let mut app = session_editor(1, 0);
+    let baseline = app.sessions[0].clone();
+    app.sf_baseline = Some(baseline.clone());
+    app.sf_host = "other.example".into();
+    let mut updated = baseline.clone();
+    updated.password = "rotated-password".into();
+    app.replace_sessions(vec![updated]);
+    assert!(!app.apply_session_form());
+    assert_eq!(app.sessions[0].host, baseline.host);
+    assert_eq!(app.sessions[0].password, "rotated-password");
+    assert!(app.status_msg.starts_with("Error"));
+    assert!(app.status_msg.contains("password"));
+    assert_eq!(app.sf_host, "other.example");
+    assert_eq!(app.sf_password, baseline.password);
+}
+
+#[test]
+fn password_edit_does_not_follow_a_reloaded_host() {
+    let app = session_editor(1, 0);
+    let baseline = app.sessions[0].clone();
+    let mut form = baseline.clone();
+    form.password = "local-password".into();
+    let mut current = baseline.clone();
+    current.host = "other.example".into();
+    let error = merge_session_edit(&baseline, &form, &current).unwrap_err();
+    assert!(error.contains("password"));
+    assert!(error.contains("connection"));
+}
+
+#[test]
+fn explicit_password_can_move_with_the_edited_host() {
+    let mut app = session_editor(1, 0);
+    let baseline = app.sessions[0].clone();
+    app.sf_baseline = Some(baseline.clone());
+    app.sf_host = "other.example".into();
+    app.sf_password = "chosen-password".into();
+    let mut updated = baseline.clone();
+    updated.password = "rotated-password".into();
+    app.replace_sessions(vec![updated]);
+    assert!(app.apply_session_form());
+    assert_eq!(app.sessions[0].host, "other.example");
+    assert_eq!(app.sessions[0].password, "chosen-password");
+    assert!(!app.status_msg.starts_with("Error"));
+}
+
+#[test]
 fn ambiguous_session_name_is_reported() {
     let mut app = session_editor(2, 0);
     app.sessions[0].id.clear();

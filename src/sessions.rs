@@ -226,10 +226,27 @@ pub fn open_saved_launch<'a>(
 }
 
 /// Find the row a stale window should open in `fresh`.
-/// A unique ID follows only the same host, port, and username. An empty ID
-/// follows one name and account, including a row that has since gained an ID.
-pub fn locate_launch_row(stale: &Session, fresh: &[Session]) -> Option<usize> {
-    if !stale.id.is_empty() && !id_is_duplicated(fresh, &stale.id) {
+///
+/// A unique ID follows only the same host, port, and username, and only when
+/// that ID was unique in both the displayed list and `fresh`. A shared ID must
+/// match the selected record, including its label and password. An empty ID
+/// matches only a row that is still empty: a new ID may be a replacement.
+pub fn locate_launch_row(
+    displayed: &[Session],
+    stale: &Session,
+    fresh: &[Session],
+) -> Option<usize> {
+    if stale.id.is_empty() {
+        return one_row(fresh, |row| {
+            row.id.is_empty()
+                && row.name == stale.name
+                && row.host == stale.host
+                && row.port == stale.port
+                && row.username == stale.username
+        });
+    }
+    let shared = id_is_duplicated(displayed, &stale.id) || id_is_duplicated(fresh, &stale.id);
+    if !shared {
         return fresh.iter().position(|row| {
             row.id == stale.id
                 && row.host == stale.host
@@ -237,14 +254,48 @@ pub fn locate_launch_row(stale: &Session, fresh: &[Session]) -> Option<usize> {
                 && row.username == stale.username
         });
     }
-    let mut matches = fresh.iter().enumerate().filter(|(_, row)| {
-        row.name == stale.name
+    one_row(fresh, |row| {
+        row.id == stale.id
+            && row.name == stale.name
             && row.host == stale.host
             && row.port == stale.port
             && row.username == stale.username
-    });
-    let (index, _) = matches.next()?;
-    matches.next().is_none().then_some(index)
+            && row.password == stale.password
+    })
+}
+
+fn one_row(sessions: &[Session], matches: impl Fn(&Session) -> bool) -> Option<usize> {
+    let mut found = sessions.iter().enumerate().filter(|(_, row)| matches(row));
+    let (index, _) = found.next()?;
+    found.next().is_none().then_some(index)
+}
+
+/// Arguments for opening `stale` after `fresh` was loaded.
+/// A shared ID in the displayed list keeps credential writeback disabled
+/// even when the reloaded list has only one row left with that ID.
+pub fn launch_args_for_saved_row(
+    displayed: &[Session],
+    fresh: &[Session],
+    stale: &Session,
+) -> Result<Vec<String>, String> {
+    let Some(index) = locate_launch_row(displayed, stale, fresh) else {
+        return Err("That saved session changed. Select it again before connecting.".into());
+    };
+    let Some(row) = fresh.get(index) else {
+        return Err("That saved session changed. Select it again before connecting.".into());
+    };
+    let Some(mut args) = session_window_args(fresh, row) else {
+        return Err(
+            "More than one saved session has this name. Give each one a distinct name.".into(),
+        );
+    };
+    if !stale.id.is_empty()
+        && id_is_duplicated(displayed, &stale.id)
+        && !args.iter().any(|arg| arg == "--no-session-writeback")
+    {
+        args.push("--no-session-writeback".to_string());
+    }
+    Ok(args)
 }
 
 /// Child-process arguments that open `session`.
@@ -1009,23 +1060,70 @@ mod tests {
     }
 
     #[test]
-    fn second_connect_uses_the_id_assigned_to_a_legacy_row() {
+    fn shared_id_lookup_does_not_open_the_other_profile() {
+        let mut selected = account("A", "alice", "selected secret");
+        selected.id = "shared".into();
+        let mut sibling = account("B", "alice", "sibling secret");
+        sibling.id = "shared".into();
+        let displayed = vec![selected.clone(), sibling.clone()];
+        let fresh = vec![sibling.clone()];
+        assert!(locate_launch_row(&displayed, &selected, &fresh).is_none());
+        assert!(launch_args_for_saved_row(&displayed, &fresh, &selected).is_err());
+    }
+
+    #[test]
+    fn shared_id_survivor_keeps_writeback_disabled() {
+        let mut selected = account("A", "alice", "selected secret");
+        selected.id = "shared".into();
+        let mut sibling = account("B", "alice", "sibling secret");
+        sibling.id = "shared".into();
+        let displayed = vec![selected.clone(), sibling];
+        let fresh = vec![selected.clone()];
+        let args = launch_args_for_saved_row(&displayed, &fresh, &selected).unwrap();
+        assert!(args.iter().any(|arg| arg == "--no-session-writeback"));
+        assert!(args.windows(2).any(|pair| pair == ["--session-name", "A"]));
+        let launch = saved_launch_from_argv(&args);
+        assert!(launch.no_writeback);
+        let (opened, identity) = open_saved_launch(&fresh, &launch).unwrap();
+        assert_eq!(opened.name, "A");
+        let mut loaded = fresh;
+        let before = loaded.clone();
+        assert!(!remember_connection(
+            &mut loaded,
+            "desktop.example",
+            5900,
+            Some("alice".into()),
+            "typed password",
+            Some(&identity),
+        ));
+        assert_eq!(loaded, before);
+    }
+
+    #[test]
+    fn empty_id_selection_does_not_open_a_row_that_gained_an_id() {
         let mut legacy = account("A", "alice", "old secret");
         legacy.id.clear();
         let mut saved = legacy.clone();
         saved.id = "assigned-id".into();
         saved.password = "typed password".into();
-        assert_eq!(locate_launch_row(&legacy, &[saved.clone()]), Some(0));
-        let args = session_window_args(std::slice::from_ref(&saved), &saved).unwrap();
-        assert!(args
-            .windows(2)
-            .any(|pair| pair == ["--session-id", "assigned-id"]));
-        assert!(!args.iter().any(|arg| arg == "--expect-empty-id"));
+        let displayed = vec![legacy.clone()];
+        assert!(locate_launch_row(&displayed, &legacy, &[saved.clone()]).is_none());
+        let error = launch_args_for_saved_row(&displayed, &[saved], &legacy).unwrap_err();
+        assert!(error.contains("Select it again"));
+    }
+
+    #[test]
+    fn empty_id_selection_still_opens_an_unidentified_row() {
+        let mut legacy = account("A", "alice", "old secret");
+        legacy.id.clear();
+        let displayed = vec![legacy.clone()];
+        let args = launch_args_for_saved_row(&displayed, &displayed, &legacy).unwrap();
+        assert!(args.iter().any(|arg| arg == "--expect-empty-id"));
+        assert!(!args.iter().any(|arg| arg == "--session-id"));
         let launch = saved_launch_from_argv(&args);
-        let loaded = [saved];
-        let (opened, _) = open_saved_launch(&loaded, &launch).unwrap();
-        assert_eq!(opened.id, "assigned-id");
-        assert_eq!(opened.password, "typed password");
+        let (opened, _) = open_saved_launch(&displayed, &launch).unwrap();
+        assert!(opened.id.is_empty());
+        assert_eq!(opened.name, "A");
     }
 
     #[test]
