@@ -225,6 +225,28 @@ pub fn open_saved_launch<'a>(
     Ok((session, identity))
 }
 
+/// Find the row a stale window should open in `fresh`.
+/// A unique ID follows only the same host, port, and username. An empty ID
+/// follows one name and account, including a row that has since gained an ID.
+pub fn locate_launch_row(stale: &Session, fresh: &[Session]) -> Option<usize> {
+    if !stale.id.is_empty() && !id_is_duplicated(fresh, &stale.id) {
+        return fresh.iter().position(|row| {
+            row.id == stale.id
+                && row.host == stale.host
+                && row.port == stale.port
+                && row.username == stale.username
+        });
+    }
+    let mut matches = fresh.iter().enumerate().filter(|(_, row)| {
+        row.name == stale.name
+            && row.host == stale.host
+            && row.port == stale.port
+            && row.username == stale.username
+    });
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
 /// Child-process arguments that open `session`.
 ///
 /// A shared ID is not passed: after another window saves one copy, that ID
@@ -984,6 +1006,26 @@ mod tests {
         assert!(open_saved_launch(&child, &launch).is_err());
         assert_eq!(child[0].password, "sibling secret");
         assert_eq!(child[0].name, "Other");
+    }
+
+    #[test]
+    fn second_connect_uses_the_id_assigned_to_a_legacy_row() {
+        let mut legacy = account("A", "alice", "old secret");
+        legacy.id.clear();
+        let mut saved = legacy.clone();
+        saved.id = "assigned-id".into();
+        saved.password = "typed password".into();
+        assert_eq!(locate_launch_row(&legacy, &[saved.clone()]), Some(0));
+        let args = session_window_args(std::slice::from_ref(&saved), &saved).unwrap();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--session-id", "assigned-id"]));
+        assert!(!args.iter().any(|arg| arg == "--expect-empty-id"));
+        let launch = saved_launch_from_argv(&args);
+        let loaded = [saved];
+        let (opened, _) = open_saved_launch(&loaded, &launch).unwrap();
+        assert_eq!(opened.id, "assigned-id");
+        assert_eq!(opened.password, "typed password");
     }
 
     #[test]

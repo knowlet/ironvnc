@@ -38,6 +38,9 @@ pub struct VncApp {
     sf_username: String,
     sf_password: String,
     sf_editing: Option<usize>,
+    /// Row as it was when editing started. Used so a later reload can keep
+    /// fields the user did not change.
+    sf_baseline: Option<Session>,
 
     // Input state
     keyboard: RemoteKeyboard,
@@ -64,6 +67,86 @@ pub struct VncApp {
     remote_path: String,
     remote_entries: Vec<RemoteEntry>,
     remote_selected: Option<usize>,
+}
+
+fn merge_session_edit(
+    baseline: &Session,
+    form: &Session,
+    current: &Session,
+) -> (Session, Option<String>) {
+    let mut conflicts = Vec::new();
+    let name = choose_field(
+        &baseline.name,
+        &form.name,
+        &current.name,
+        "name",
+        &mut conflicts,
+    );
+    let host = choose_field(
+        &baseline.host,
+        &form.host,
+        &current.host,
+        "host",
+        &mut conflicts,
+    );
+    let port = choose_field(
+        &baseline.port,
+        &form.port,
+        &current.port,
+        "port",
+        &mut conflicts,
+    );
+    let username = choose_field(
+        &baseline.username,
+        &form.username,
+        &current.username,
+        "username",
+        &mut conflicts,
+    );
+    let password = choose_field(
+        &baseline.password,
+        &form.password,
+        &current.password,
+        "password",
+        &mut conflicts,
+    );
+    let session = Session {
+        id: current.id.clone(),
+        name,
+        host,
+        port,
+        username,
+        password,
+        ssh_user: current.ssh_user.clone(),
+    };
+    let message = if conflicts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Saved session changed elsewhere ({}); those fields were kept.",
+            conflicts.join(", ")
+        ))
+    };
+    (session, message)
+}
+
+fn choose_field<'a, T: Clone + PartialEq>(
+    baseline: &T,
+    form: &T,
+    current: &T,
+    label: &'a str,
+    conflicts: &mut Vec<&'a str>,
+) -> T {
+    let user_changed = form != baseline;
+    let reload_changed = current != baseline;
+    if user_changed && reload_changed && form != current {
+        conflicts.push(label);
+        current.clone()
+    } else if user_changed {
+        form.clone()
+    } else {
+        current.clone()
+    }
 }
 
 impl VncApp {
@@ -100,6 +183,7 @@ impl VncApp {
             sf_username: String::new(),
             sf_password: String::new(),
             sf_editing: None,
+            sf_baseline: None,
             keyboard: RemoteKeyboard::default(),
             last_mouse_pos: (0, 0),
             clipboard: None,
@@ -206,12 +290,39 @@ impl VncApp {
     /// password) keeps credentials off the command line — the child loads the
     /// password from the saved sessions file. A shared ID is not sent, and an
     /// ambiguous name or account does not launch.
-    fn open_session_window(sessions: &[Session], session: &Session) {
+    fn open_session_window(sessions: &[Session], session: &Session) -> Result<(), String> {
         let Some(args) = sessions::session_window_args(sessions, session) else {
-            return;
+            return Err(
+                "More than one saved session has this name. Give each one a distinct name.".into(),
+            );
         };
         let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
         Self::spawn_window(&borrowed);
+        Ok(())
+    }
+
+    fn connect_saved_session(&mut self, index: usize) {
+        let Some(stale) = self.sessions.get(index).cloned() else {
+            return;
+        };
+        let target = if self.persist_sessions {
+            let fresh = sessions::load();
+            let Some(found) = sessions::locate_launch_row(&stale, &fresh) else {
+                self.status_msg = "Error: That saved session is no longer available.".into();
+                return;
+            };
+            self.replace_sessions(fresh);
+            self.sessions.get(found).cloned()
+        } else {
+            Some(stale)
+        };
+        let Some(target) = target else {
+            self.status_msg = "Error: That saved session is no longer available.".into();
+            return;
+        };
+        if let Err(message) = Self::open_session_window(&self.sessions, &target) {
+            self.status_msg = format!("Error: {message}");
+        }
     }
 
     /// Open an ad-hoc host:port connection in its own window. The child loads a
@@ -878,6 +989,9 @@ impl VncApp {
         self.sessions = sessions;
         self.session_selected = selected;
         self.sf_editing = editing;
+        if editing.is_none() {
+            self.sf_baseline = None;
+        }
     }
 
     /// Map a saved-session index onto `loaded`.
@@ -893,7 +1007,14 @@ impl VncApp {
         let shared = sessions::id_is_duplicated(current, &previous.id)
             || sessions::id_is_duplicated(loaded, &previous.id);
         if !previous.id.is_empty() && !shared {
-            return loaded.iter().position(|session| session.id == previous.id);
+            // The ID must still be the same account. Another window can drop
+            // the original row and leave this ID on a sibling.
+            return loaded.iter().position(|session| {
+                session.id == previous.id
+                    && session.host == previous.host
+                    && session.port == previous.port
+                    && session.username == previous.username
+            });
         }
         // Identical rows cannot be told apart: if this window had two, a
         // single survivor in `loaded` may be the sibling, not this row.
@@ -970,6 +1091,7 @@ impl VncApp {
                         self.sf_username.clear();
                         self.sf_password.clear();
                         self.sf_editing = None;
+                        self.sf_baseline = None;
                     }
                 });
 
@@ -1028,6 +1150,7 @@ impl VncApp {
                 self.sf_username = s.username.clone().unwrap_or_default();
                 self.sf_password = s.password.clone();
                 self.sf_editing = Some(i);
+                self.sf_baseline = Some(s.clone());
             }
         }
         if let Some(i) = delete_idx {
@@ -1036,10 +1159,7 @@ impl VncApp {
             let _ = sessions::save(&self.sessions);
         }
         if let Some(i) = connect_idx {
-            if let Some(s) = self.sessions.get(i).cloned() {
-                // Open each saved session in its own window.
-                Self::open_session_window(&self.sessions, &s);
-            }
+            self.connect_saved_session(i);
         }
     }
 
@@ -1065,6 +1185,9 @@ impl VncApp {
         }
         self.session_selected = Self::session_index_after_removal(self.session_selected, index);
         self.sf_editing = Self::session_index_after_removal(self.sf_editing, index);
+        if self.sf_editing.is_none() {
+            self.sf_baseline = None;
+        }
     }
 
     fn save_session_form(&mut self) {
@@ -1073,36 +1196,52 @@ impl VncApp {
     }
 
     fn apply_session_form(&mut self) {
-        // Preserve a previously-saved SSH username when editing.
-        let ssh_user = self
-            .sf_editing
-            .and_then(|i| self.sessions.get(i))
-            .map(|s| s.ssh_user.clone())
-            .unwrap_or_default();
-        let existing_id = self
-            .sf_editing
-            .and_then(|i| self.sessions.get(i))
-            .map(|s| s.id.clone())
-            .unwrap_or_default();
-        let session = Session {
-            id: existing_id.clone(),
+        let form = Session {
+            id: String::new(),
             name: self.sf_name.trim().to_string(),
             host: self.sf_host.trim().to_string(),
             port: self.sf_port.parse().unwrap_or(5900),
             username: (!self.sf_username.is_empty()).then(|| self.sf_username.clone()),
             password: self.sf_password.clone(),
-            ssh_user,
+            ssh_user: String::new(),
         };
         if let Some(i) = self.sf_editing {
-            // Out-of-range editors still drop the write. A slot that no longer
-            // holds this ID is a different session and must not be replaced.
-            let _ =
-                sessions::replace_session_instance(&mut self.sessions, i, &existing_id, session);
+            let Some(current) = self.sessions.get(i).cloned() else {
+                return;
+            };
+            let (session, conflict) = if let Some(baseline) = self.sf_baseline.clone() {
+                merge_session_edit(&baseline, &form, &current)
+            } else {
+                (
+                    Session {
+                        id: current.id.clone(),
+                        ssh_user: current.ssh_user.clone(),
+                        ..form
+                    },
+                    None,
+                )
+            };
+            if !sessions::replace_session_instance(&mut self.sessions, i, &current.id, session) {
+                return;
+            }
+            if let Some(conflict) = conflict {
+                self.status_msg = format!("Error: {conflict}");
+            }
+            if self.sf_baseline.is_some() {
+                let saved = self.sessions[i].clone();
+                self.sf_name = saved.name.clone();
+                self.sf_host = saved.host.clone();
+                self.sf_port = saved.port.to_string();
+                self.sf_username = saved.username.clone().unwrap_or_default();
+                self.sf_password = saved.password.clone();
+                self.sf_baseline = Some(saved);
+            }
             return;
         }
-        let index = sessions::insert_session(&mut self.sessions, session);
+        let index = sessions::insert_session(&mut self.sessions, form);
         self.session_selected = Some(index);
         self.sf_editing = Some(index);
+        self.sf_baseline = Some(self.sessions[index].clone());
     }
 
     // ── Start screen ──────────────────────────────────────────────────────────
@@ -1178,9 +1317,7 @@ impl VncApp {
         });
 
         if let Some(i) = connect_idx {
-            if let Some(s) = self.sessions.get(i).cloned() {
-                Self::open_session_window(&self.sessions, &s);
-            }
+            self.connect_saved_session(i);
         }
     }
 

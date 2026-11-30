@@ -113,22 +113,33 @@ fn launch_account(args: &Args) -> Result<sessions::LaunchAccount> {
 }
 
 fn saved_launch(args: &Args) -> Result<Option<sessions::SavedLaunch>> {
-    if args.session_id.is_some() || args.session.is_some() {
-        let account = if args.session_host.is_some() || args.session_id.is_some() {
-            Some(launch_account(args)?)
-        } else {
-            None
-        };
-        return Ok(Some(sessions::SavedLaunch {
-            id: args.session_id.clone(),
-            key: args.session.clone(),
-            expected_name: args.session_name.clone(),
-            account,
-            no_writeback: args.no_session_writeback,
-            expect_empty_id: args.expect_empty_id,
-        }));
+    if args.session_id.is_none() && args.session.is_none() {
+        return Ok(None);
     }
-    Ok(None)
+    let account_requested = args.session_host.is_some()
+        || args.session_port.is_some()
+        || args.session_username.is_some();
+    if args.session.is_some()
+        && account_requested
+        && (args.session_host.is_none() || args.session_port.is_none())
+    {
+        anyhow::bail!(
+            "--session-host and --session-port are both required to constrain a saved session"
+        );
+    }
+    let account = if args.session_id.is_some() || account_requested {
+        Some(launch_account(args)?)
+    } else {
+        None
+    };
+    Ok(Some(sessions::SavedLaunch {
+        id: args.session_id.clone(),
+        key: args.session.clone(),
+        expected_name: args.session_name.clone(),
+        account,
+        no_writeback: args.no_session_writeback,
+        expect_empty_id: args.expect_empty_id,
+    }))
 }
 
 fn main() -> Result<()> {
@@ -549,5 +560,38 @@ mod cli_tests {
         sessions::insert_session(&mut loaded, legacy);
         assert!(sessions::open_saved_launch(&loaded, &launch).is_err());
         assert_eq!(loaded[0].password, "old secret");
+    }
+
+    #[test]
+    fn incomplete_session_account_flags_are_rejected() {
+        let missing_host =
+            Args::try_parse_from(["ironvnc", "--session", "A", "--session-port", "5901"]);
+        assert!(missing_host.is_ok());
+        let error = saved_launch(&missing_host.unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("--session-host"));
+        assert!(error.contains("--session-port"));
+
+        let missing_port =
+            Args::try_parse_from(["ironvnc", "--session", "A", "--session-username", "alice"]);
+        assert!(saved_launch(&missing_port.unwrap()).is_err());
+
+        let plain = Args::try_parse_from(["ironvnc", "--session", "A"]).unwrap();
+        let launch = saved_launch(&plain).unwrap().unwrap();
+        assert!(launch.account.is_none());
+
+        let complete = Args::try_parse_from([
+            "ironvnc",
+            "--session",
+            "A",
+            "--session-host",
+            "desktop.example",
+            "--session-port",
+            "5901",
+        ])
+        .unwrap();
+        let launch = saved_launch(&complete).unwrap().unwrap();
+        assert_eq!(launch.account.unwrap().port, 5901);
     }
 }

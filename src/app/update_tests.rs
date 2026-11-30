@@ -583,3 +583,60 @@ fn removing_one_shared_id_keeps_the_other_instance() {
     assert_eq!(app.sessions[0].ssh_user, survivor.ssh_user);
     assert_eq!(app.sessions[0].id, survivor.id);
 }
+
+#[test]
+fn label_only_save_keeps_a_password_changed_on_reload() {
+    let mut app = session_editor(2, 1);
+    let baseline = app.sessions[1].clone();
+    app.sf_baseline = Some(baseline.clone());
+    app.sf_name = "Renamed".into();
+    let mut updated = baseline.clone();
+    updated.password = "remote-password".into();
+    app.replace_sessions(vec![updated]);
+    assert_eq!(app.sf_editing, Some(0));
+    app.apply_session_form();
+    assert_eq!(app.sessions[0].name, "Renamed");
+    assert_eq!(app.sessions[0].password, "remote-password");
+    assert_eq!(app.sessions[0].id, baseline.id);
+    assert!(!app.status_msg.starts_with("Error"));
+}
+
+#[test]
+fn conflicting_password_edit_keeps_the_reloaded_password() {
+    let mut app = session_editor(2, 1);
+    let baseline = app.sessions[1].clone();
+    app.sf_baseline = Some(baseline.clone());
+    app.sf_name = "Renamed".into();
+    app.sf_password = "local-password".into();
+    let mut updated = baseline.clone();
+    updated.password = "remote-password".into();
+    app.replace_sessions(vec![updated]);
+    app.apply_session_form();
+    assert_eq!(app.sessions[0].name, "Renamed");
+    assert_eq!(app.sessions[0].password, "remote-password");
+    assert!(app.status_msg.starts_with("Error"));
+    assert!(app.status_msg.contains("password"));
+}
+
+#[test]
+fn unique_id_remap_does_not_follow_a_different_account() {
+    let mut app = session_editor(2, 0);
+    let mut sibling = app.sessions[1].clone();
+    sibling.id = app.sessions[0].id.clone();
+    sibling.host = "other.invalid".into();
+    app.replace_sessions(vec![sibling.clone()]);
+    assert_eq!(app.sf_editing, None);
+    assert_eq!(app.session_selected, None);
+    assert_eq!(app.sessions[0].host, sibling.host);
+}
+
+#[test]
+fn ambiguous_session_name_is_reported() {
+    let mut app = session_editor(2, 0);
+    app.sessions[0].id.clear();
+    app.sessions[1].id.clear();
+    app.sessions[1].name = app.sessions[0].name.clone();
+    app.sessions[1].host = "other.invalid".into();
+    app.connect_saved_session(0);
+    assert!(app.status_msg.contains("distinct name"));
+}
