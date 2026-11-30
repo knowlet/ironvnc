@@ -732,18 +732,131 @@ fn belongs_to_other_user(path: &std::path::Path) -> Result<bool> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        match std::fs::metadata(path) {
-            Ok(metadata) => Ok(metadata.uid() != current_uid()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(true),
-            Err(error) => Err(anyhow::anyhow!("sessions file is unreadable: {error}")),
-        }
+        let ownership = match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.uid() == current_uid()),
+            Err(error) => Err(error.kind()),
+        };
+        return foreign_primary(ownership);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        return foreign_primary(windows_current_user_owns(path));
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         Ok(false)
     }
+}
+
+/// `Ok(true)` means the current user owns the file. A missing file is not
+/// another user's store. Access denied is: the caller cannot use it.
+fn foreign_primary(ownership: Result<bool, std::io::ErrorKind>) -> Result<bool> {
+    match ownership {
+        Ok(true) | Err(std::io::ErrorKind::NotFound) => Ok(false),
+        Ok(false) | Err(std::io::ErrorKind::PermissionDenied) => Ok(true),
+        Err(kind) => Err(anyhow::anyhow!("sessions file is unreadable: {kind}")),
+    }
+}
+
+#[cfg(windows)]
+fn windows_current_user_owns(path: &std::path::Path) -> Result<bool, std::io::ErrorKind> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetNamedSecurityInfoW(
+            name: *const u16,
+            object_type: u32,
+            info: u32,
+            owner: *mut *mut std::ffi::c_void,
+            group: *mut *mut std::ffi::c_void,
+            dacl: *mut *mut std::ffi::c_void,
+            sacl: *mut *mut std::ffi::c_void,
+            descriptor: *mut *mut std::ffi::c_void,
+        ) -> u32;
+        fn EqualSid(left: *const std::ffi::c_void, right: *const std::ffi::c_void) -> i32;
+        fn OpenProcessToken(
+            process: *mut std::ffi::c_void,
+            access: u32,
+            token: *mut *mut std::ffi::c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            length: u32,
+            needed: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+
+    const SE_FILE_OBJECT: u32 = 1;
+    const OWNER_SECURITY_INFORMATION: u32 = 1;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: i32 = 1;
+
+    let mut token = std::ptr::null_mut();
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if opened == 0 {
+        return Err(std::io::Error::last_os_error().kind());
+    }
+    let mut needed = 0u32;
+    unsafe {
+        GetTokenInformation(token, TOKEN_USER, std::ptr::null_mut(), 0, &mut needed);
+    }
+    if needed == 0 {
+        unsafe { CloseHandle(token) };
+        return Err(std::io::Error::last_os_error().kind());
+    }
+    let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+    let mut token_buf = vec![0usize; words];
+    let informed = unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_USER,
+            token_buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if informed == 0 {
+        let kind = std::io::Error::last_os_error().kind();
+        unsafe { CloseHandle(token) };
+        return Err(kind);
+    }
+    let user_sid = unsafe { *(token_buf.as_ptr() as *const *mut std::ffi::c_void) };
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut owner = std::ptr::null_mut();
+    let mut descriptor = std::ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        unsafe { CloseHandle(token) };
+        return Err(std::io::Error::from_raw_os_error(status as i32).kind());
+    }
+    let ours = unsafe { EqualSid(owner, user_sid) } != 0;
+    unsafe {
+        LocalFree(descriptor);
+        CloseHandle(token);
+    }
+    Ok(ours)
 }
 
 #[cfg(unix)]
@@ -1033,6 +1146,127 @@ mod tests {
             password: password.to_string(),
             ssh_user: String::new(),
         }
+    }
+
+    #[cfg(windows)]
+    fn create_windows_file_without_read(path: &std::path::Path) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+
+        #[repr(C)]
+        struct SecurityAttributes {
+            length: u32,
+            descriptor: *mut std::ffi::c_void,
+            inherit: i32,
+        }
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                string: *const u16,
+                revision: u32,
+                descriptor: *mut *mut std::ffi::c_void,
+                size: *mut u32,
+            ) -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateFileW(
+                name: *const u16,
+                access: u32,
+                share: u32,
+                security: *const SecurityAttributes,
+                disposition: u32,
+                flags: u32,
+                template: *mut std::ffi::c_void,
+            ) -> *mut std::ffi::c_void;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+            fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        }
+
+        // Owner may write this handle and delete the file later, but cannot
+        // read the contents or the owner SID.
+        let sddl: Vec<u16> = "D:P(A;;GWSD;;;OW)\0".encode_utf16().collect();
+        let mut descriptor = std::ptr::null_mut();
+        let converted = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        };
+        if converted == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let security = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor,
+            inherit: 0,
+        };
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                0x4000_0000,
+                0,
+                &security,
+                1,
+                0x80,
+                std::ptr::null_mut(),
+            )
+        };
+        unsafe { LocalFree(descriptor) };
+        if handle.is_null() || handle as isize == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe { CloseHandle(handle) };
+        Ok(())
+    }
+
+    #[test]
+    fn access_denied_primary_belongs_to_another_user() {
+        use std::io::ErrorKind;
+        assert!(!foreign_primary(Ok(true)).unwrap());
+        assert!(foreign_primary(Ok(false)).unwrap());
+        assert!(!foreign_primary(Err(ErrorKind::NotFound)).unwrap());
+        assert!(foreign_primary(Err(ErrorKind::PermissionDenied)).unwrap());
+        assert!(foreign_primary(Err(ErrorKind::Other)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_windows_primary_uses_the_personal_store() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-win-owner-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("sessions.json");
+        create_windows_file_without_read(&primary).unwrap();
+        let personal = dir.join("personal.json");
+        let personal_body = r#"{"sessions":[{"name":"Mine","host":"desktop.example","port":5900,"password":"mine","id":"","username":null,"ssh_user":""}]}"#;
+        std::fs::write(&personal, personal_body).unwrap();
+        let loaded = load_from(Some(&primary), &personal).expect("personal store is readable");
+        assert_eq!(loaded[0].name, "Mine");
+        assert_eq!(loaded[0].password, "mine");
+        let updated = serde_json::to_vec(&Store {
+            sessions: vec![account("Mine", "alice", "updated")],
+        })
+        .unwrap();
+        let target = if belongs_to_other_user(&primary).unwrap() {
+            None
+        } else {
+            Some(primary.as_path())
+        };
+        save_paths(&updated, target, &personal).unwrap();
+        let personal_sessions =
+            parse_sessions(&std::fs::read_to_string(&personal).unwrap()).unwrap();
+        assert_eq!(personal_sessions[0].password, "updated");
+        let _ = std::fs::remove_file(&primary);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
