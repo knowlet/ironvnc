@@ -237,13 +237,19 @@ pub fn locate_launch_row(
     fresh: &[Session],
 ) -> Option<usize> {
     if stale.id.is_empty() {
-        return one_row(fresh, |row| {
+        let same_legacy = |row: &Session| {
             row.id.is_empty()
                 && row.name == stale.name
                 && row.host == stale.host
                 && row.port == stale.port
                 && row.username == stale.username
-        });
+        };
+        // A sibling with the same account is also a match. The row the user
+        // clicked must be the only one in both lists.
+        if one_row(displayed, same_legacy).is_none() {
+            return None;
+        }
+        return one_row(fresh, same_legacy);
     }
     let shared = id_is_duplicated(displayed, &stale.id) || id_is_duplicated(fresh, &stale.id);
     if !shared {
@@ -254,14 +260,18 @@ pub fn locate_launch_row(
                 && row.username == stale.username
         });
     }
-    one_row(fresh, |row| {
+    let same_record = |row: &Session| {
         row.id == stale.id
             && row.name == stale.name
             && row.host == stale.host
             && row.port == stale.port
             && row.username == stale.username
             && row.password == stale.password
-    })
+    };
+    if one_row(displayed, same_record).is_none() {
+        return None;
+    }
+    one_row(fresh, same_record)
 }
 
 fn one_row(sessions: &[Session], matches: impl Fn(&Session) -> bool) -> Option<usize> {
@@ -289,9 +299,12 @@ pub fn launch_args_for_saved_row(
             "More than one saved session has this name. Give each one a distinct name.".into(),
         );
     };
+    // The displayed list can show a shared ID that is unique after reload.
+    // Emit the restriction from that fact. Do not search argument values:
+    // a session name can be the flag text.
     if !stale.id.is_empty()
         && id_is_duplicated(displayed, &stale.id)
-        && !args.iter().any(|arg| arg == "--no-session-writeback")
+        && !id_is_duplicated(fresh, &row.id)
     {
         args.push("--no-session-writeback".to_string());
     }
@@ -582,22 +595,31 @@ pub fn display_path() -> String {
     path().display().to_string()
 }
 
-pub fn load() -> Vec<Session> {
-    // Primary (next-to-exe) is authoritative when present.
-    if let Some(p) = exe_path() {
-        if let Ok(content) = std::fs::read_to_string(&p) {
-            if let Ok(store) = serde_json::from_str::<Store>(&content) {
-                return store.sessions;
-            }
+pub fn load() -> Result<Vec<Session>> {
+    if let Some(path) = exe_path() {
+        if let Some(sessions) = read_session_file(&path)? {
+            return Ok(sessions);
         }
     }
-    // Migration fallback: read the old config-dir file if the primary is absent.
-    if let Ok(content) = std::fs::read_to_string(config_path()) {
-        if let Ok(store) = serde_json::from_str::<Store>(&content) {
-            return store.sessions;
-        }
+    if let Some(sessions) = read_session_file(&config_path())? {
+        return Ok(sessions);
     }
-    Vec::new()
+    Ok(Vec::new())
+}
+
+/// `Ok(None)` is a missing file. A read or parse error is not an empty list.
+fn read_session_file(path: &std::path::Path) -> Result<Option<Vec<Session>>> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(Some(parse_sessions(&content)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(anyhow::anyhow!("sessions file is unreadable: {error}")),
+    }
+}
+
+pub fn parse_sessions(content: &str) -> Result<Vec<Session>> {
+    let store: Store = serde_json::from_str(content)
+        .map_err(|error| anyhow::anyhow!("sessions file is unreadable: {error}"))?;
+    Ok(store.sessions)
 }
 
 /// Replace the on-disk session list with `sessions`.
@@ -1110,6 +1132,51 @@ mod tests {
         assert!(locate_launch_row(&displayed, &legacy, &[saved.clone()]).is_none());
         let error = launch_args_for_saved_row(&displayed, &[saved], &legacy).unwrap_err();
         assert!(error.contains("Select it again"));
+    }
+
+    #[test]
+    fn empty_id_lookup_does_not_open_a_sibling_with_the_same_account() {
+        let mut selected = account("A", "alice", "selected secret");
+        let mut sibling = account("A", "alice", "sibling secret");
+        selected.id.clear();
+        sibling.id.clear();
+        let displayed = vec![selected.clone(), sibling.clone()];
+        let fresh = vec![sibling];
+        assert!(locate_launch_row(&displayed, &selected, &fresh).is_none());
+        assert!(launch_args_for_saved_row(&displayed, &fresh, &selected).is_err());
+    }
+
+    #[test]
+    fn shared_id_lookup_requires_one_match_in_the_displayed_list() {
+        let mut row = account("A", "alice", "secret");
+        row.id = "shared".into();
+        let displayed = vec![row.clone(), row.clone()];
+        let fresh = vec![row.clone()];
+        assert!(locate_launch_row(&displayed, &row, &fresh).is_none());
+    }
+
+    #[test]
+    fn writeback_flag_is_emitted_when_the_name_is_the_flag_text() {
+        let mut selected = account("--no-session-writeback", "alice", "selected secret");
+        selected.id = "shared".into();
+        let mut sibling = account("B", "alice", "sibling secret");
+        sibling.id = "shared".into();
+        let displayed = vec![selected.clone(), sibling];
+        let fresh = vec![selected.clone()];
+        let args = launch_args_for_saved_row(&displayed, &fresh, &selected).unwrap();
+        let launch = saved_launch_from_argv(&args);
+        assert!(launch.no_writeback);
+        assert_eq!(
+            launch.expected_name.as_deref(),
+            Some("--no-session-writeback")
+        );
+    }
+
+    #[test]
+    fn unreadable_sessions_are_not_an_empty_list() {
+        assert!(parse_sessions("{").is_err());
+        assert!(parse_sessions("").is_err());
+        assert!(parse_sessions(r#"{"sessions":[]}"#).unwrap().is_empty());
     }
 
     #[test]

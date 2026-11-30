@@ -186,7 +186,7 @@ fn main() -> Result<()> {
     // (used when launching a session in its own window). Otherwise `--host`;
     // reuse saved credentials only when host:port and the optional username
     // select a single saved session.
-    let saved_sessions = sessions::load();
+    let saved_sessions = sessions::load()?;
     let launched = saved_launch(&args)?;
     let selected_session = launched
         .as_ref()

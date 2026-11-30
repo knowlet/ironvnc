@@ -602,7 +602,7 @@ fn label_only_save_keeps_a_password_changed_on_reload() {
 }
 
 #[test]
-fn conflicting_password_edit_keeps_the_reloaded_password() {
+fn conflicting_password_edit_does_not_save_or_connect() {
     let mut app = session_editor(2, 1);
     let baseline = app.sessions[1].clone();
     app.sf_baseline = Some(baseline.clone());
@@ -611,11 +611,70 @@ fn conflicting_password_edit_keeps_the_reloaded_password() {
     let mut updated = baseline.clone();
     updated.password = "remote-password".into();
     app.replace_sessions(vec![updated]);
-    app.apply_session_form();
-    assert_eq!(app.sessions[0].name, "Renamed");
+    assert!(!app.save_session_form());
+    assert_eq!(app.sessions[0].name, baseline.name);
     assert_eq!(app.sessions[0].password, "remote-password");
     assert!(app.status_msg.starts_with("Error"));
+    assert_eq!(app.sf_name, "Renamed");
+    assert_eq!(app.sf_password, "local-password");
+}
+
+#[test]
+fn auth_credentials_are_not_sent_to_the_edited_host() {
+    let mut app = session_editor(1, 0);
+    let mut baseline = app.sessions[0].clone();
+    baseline.username = None;
+    baseline.password.clear();
+    app.sessions[0] = baseline.clone();
+    app.sf_baseline = Some(baseline.clone());
+    app.sf_username.clear();
+    app.sf_password.clear();
+    app.sf_host = "host-b.example".into();
+    app.sf_password = "password-b".into();
+    app.sessions[0].username = Some("alice".into());
+    app.sessions[0].password = "password-a".into();
+    assert!(!app.save_session_form());
+    assert_eq!(app.sessions[0].host, baseline.host);
+    assert_eq!(app.sessions[0].username.as_deref(), Some("alice"));
+    assert_eq!(app.sessions[0].password, "password-a");
+    assert_eq!(app.sf_host, "host-b.example");
+    assert_eq!(app.sf_password, "password-b");
     assert!(app.status_msg.contains("password"));
+    assert!(app.status_msg.contains("connection"));
+}
+
+#[test]
+fn failed_session_reload_keeps_the_list_and_editor() {
+    let mut app = session_editor(2, 1);
+    app.sf_name = "Unsaved label".into();
+    app.sf_baseline = Some(app.sessions[1].clone());
+    let saved = app.sessions.clone();
+    assert!(!app.reload_sessions_from(Err("sessions file is unreadable".into())));
+    assert_eq!(app.sessions, saved);
+    assert_eq!(app.sf_editing, Some(1));
+    assert_eq!(app.sf_name, "Unsaved label");
+    assert!(app.sf_baseline.is_some());
+    assert!(app.status_msg.starts_with("Error"));
+    assert!(app.reload_sessions_from(Ok(Vec::new())));
+    assert!(app.sessions.is_empty());
+    assert_eq!(app.sf_editing, None);
+    assert!(app.sf_baseline.is_none());
+}
+
+#[test]
+fn failed_session_write_does_not_connect() {
+    let mut app = session_editor(1, 0);
+    app.sf_baseline = Some(app.sessions[0].clone());
+    app.sf_name = "Renamed".into();
+    let password = app.sf_password.clone();
+    assert!(app.apply_session_form());
+    assert_eq!(app.sessions[0].name, "Renamed");
+    assert!(!app.finish_session_save(Err("sessions file is unreadable".into())));
+    assert_eq!(app.sessions[0].name, "Renamed");
+    assert_eq!(app.sf_name, "Renamed");
+    assert_eq!(app.sf_password, password);
+    assert_eq!(app.sf_editing, Some(0));
+    assert!(app.status_msg.starts_with("Error"));
 }
 
 #[test]
@@ -662,19 +721,16 @@ fn password_edit_does_not_follow_a_reloaded_host() {
 }
 
 #[test]
-fn explicit_password_can_move_with_the_edited_host() {
+fn host_and_password_edit_stays_one_credential_set() {
     let mut app = session_editor(1, 0);
     let baseline = app.sessions[0].clone();
     app.sf_baseline = Some(baseline.clone());
     app.sf_host = "other.example".into();
     app.sf_password = "chosen-password".into();
-    let mut updated = baseline.clone();
-    updated.password = "rotated-password".into();
-    app.replace_sessions(vec![updated]);
     assert!(app.apply_session_form());
     assert_eq!(app.sessions[0].host, "other.example");
     assert_eq!(app.sessions[0].password, "chosen-password");
-    assert!(!app.status_msg.starts_with("Error"));
+    assert_eq!(app.sessions[0].username, baseline.username);
 }
 
 #[test]

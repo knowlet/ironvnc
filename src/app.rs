@@ -74,19 +74,23 @@ fn merge_session_edit(
     form: &Session,
     current: &Session,
 ) -> Result<(Session, Option<String>), String> {
-    let user_connection = connection_changed(baseline, form);
-    let reload_connection = connection_changed(baseline, current);
-    let user_password = form.password != baseline.password;
-    let reload_password = current.password != baseline.password;
-    // A password from one side must not be paired with the other side's server.
-    if (user_connection && reload_password && !user_password)
-        || (reload_connection && user_password && !user_connection)
-    {
+    let base_credentials = credentials_of(baseline);
+    let form_credentials = credentials_of(form);
+    let current_credentials = credentials_of(current);
+    let user_changed = form_credentials != base_credentials;
+    let reload_changed = current_credentials != base_credentials;
+    // Host, port, username, and password travel as one set. Mixing a form
+    // host with credentials filled in for the previous host is rejected.
+    let credentials = if user_changed && reload_changed && form_credentials != current_credentials {
         return Err(
-            "The password and the connection were changed separately. Choose a password before connecting."
+            "The connection and its password changed separately. Choose one set before connecting."
                 .into(),
         );
-    }
+    } else if user_changed {
+        form_credentials
+    } else {
+        current_credentials
+    };
     let mut conflicts = Vec::new();
     let name = choose_field(
         &baseline.name,
@@ -95,46 +99,13 @@ fn merge_session_edit(
         "name",
         &mut conflicts,
     );
-    let host = choose_field(
-        &baseline.host,
-        &form.host,
-        &current.host,
-        "host",
-        &mut conflicts,
-    );
-    let port = choose_field(
-        &baseline.port,
-        &form.port,
-        &current.port,
-        "port",
-        &mut conflicts,
-    );
-    let username = choose_field(
-        &baseline.username,
-        &form.username,
-        &current.username,
-        "username",
-        &mut conflicts,
-    );
-    // The form password is an explicit choice for a connection the user changed.
-    let password = if user_password && user_connection && !reload_connection {
-        form.password.clone()
-    } else {
-        choose_field(
-            &baseline.password,
-            &form.password,
-            &current.password,
-            "password",
-            &mut conflicts,
-        )
-    };
     let session = Session {
         id: current.id.clone(),
         name,
-        host,
-        port,
-        username,
-        password,
+        host: credentials.host,
+        port: credentials.port,
+        username: credentials.username,
+        password: credentials.password,
         ssh_user: current.ssh_user.clone(),
     };
     let message = if conflicts.is_empty() {
@@ -148,8 +119,21 @@ fn merge_session_edit(
     Ok((session, message))
 }
 
-fn connection_changed(left: &Session, right: &Session) -> bool {
-    left.host != right.host || left.port != right.port || left.username != right.username
+#[derive(PartialEq)]
+struct SavedCredentials {
+    host: String,
+    port: u16,
+    username: Option<String>,
+    password: String,
+}
+
+fn credentials_of(session: &Session) -> SavedCredentials {
+    SavedCredentials {
+        host: session.host.clone(),
+        port: session.port,
+        username: session.username.clone(),
+        password: session.password.clone(),
+    }
 }
 
 fn choose_field<'a, T: Clone + PartialEq>(
@@ -177,7 +161,15 @@ impl VncApp {
     }
 
     fn from_initial(initial: Option<ConnectionParams>) -> Self {
-        Self::with_sessions(initial, sessions::load())
+        let (sessions, load_error) = match sessions::load() {
+            Ok(sessions) => (sessions, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        let mut app = Self::with_sessions(initial, sessions);
+        if let Some(error) = load_error {
+            app.status_msg = format!("Error: {error}");
+        }
+        app
     }
 
     fn with_sessions(initial: Option<ConnectionParams>, sessions: Vec<Session>) -> Self {
@@ -328,9 +320,15 @@ impl VncApp {
             return;
         };
         if self.persist_sessions {
-            let fresh = sessions::load();
+            let fresh = match sessions::load() {
+                Ok(fresh) => fresh,
+                Err(error) => {
+                    self.status_msg = format!("Error: {error}");
+                    return;
+                }
+            };
             let args = sessions::launch_args_for_saved_row(&self.sessions, &fresh, &stale);
-            self.replace_sessions(fresh);
+            self.reload_sessions_from(Ok(fresh));
             match args {
                 Ok(args) => {
                     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -990,7 +988,14 @@ impl VncApp {
             return;
         }
         // Other session windows may have saved since this window was opened.
-        self.replace_sessions(sessions::load());
+        let fresh = match sessions::load() {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                self.status_msg = format!("Error: {error}");
+                return;
+            }
+        };
+        self.reload_sessions_from(Ok(fresh));
         if sessions::remember_connection(
             &mut self.sessions,
             &self.current_host,
@@ -1000,6 +1005,19 @@ impl VncApp {
             self.current_source_session.as_ref(),
         ) {
             let _ = sessions::save(&self.sessions);
+        }
+    }
+
+    fn reload_sessions_from(&mut self, loaded: Result<Vec<Session>, String>) -> bool {
+        match loaded {
+            Ok(fresh) => {
+                self.replace_sessions(fresh);
+                true
+            }
+            Err(error) => {
+                self.status_msg = format!("Error: {error}");
+                false
+            }
         }
     }
 
@@ -1214,8 +1232,17 @@ impl VncApp {
         if !self.apply_session_form() {
             return false;
         }
-        let _ = sessions::save(&self.sessions);
-        true
+        self.finish_session_save(sessions::save(&self.sessions).map_err(|error| error.to_string()))
+    }
+
+    fn finish_session_save(&mut self, saved: Result<(), String>) -> bool {
+        match saved {
+            Ok(()) => true,
+            Err(error) => {
+                self.status_msg = format!("Error: {error}");
+                false
+            }
+        }
     }
 
     fn apply_session_form(&mut self) -> bool {
