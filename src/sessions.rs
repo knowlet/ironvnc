@@ -211,12 +211,15 @@ pub struct SavedLaunch {
     pub expect_empty_id: bool,
     /// A shared ID from the parent. The named row must still have this ID.
     pub expect_id: Option<String>,
+    /// Private file holding the row a shared-ID launch must still match.
+    pub snapshot: Option<String>,
 }
 
 pub fn open_saved_launch<'a>(
     sessions: &'a [Session],
     launch: &SavedLaunch,
 ) -> Result<(&'a Session, SessionIdentity)> {
+    let snapshot = read_launch_snapshot(launch.snapshot.as_deref())?;
     let session =
         if let Some(id) = launch.id.as_deref() {
             let name = launch.expected_name.as_deref().ok_or_else(|| {
@@ -239,8 +242,13 @@ pub fn open_saved_launch<'a>(
     if launch.expect_empty_id && !session.id.is_empty() {
         anyhow::bail!("Saved session no longer has an empty ID");
     }
-    if let Some(expected) = launch.expect_id.as_deref() {
-        anyhow::ensure!(session.id == expected, "Saved session ID changed");
+    if launch.expect_id.is_some() || launch.snapshot.is_some() {
+        let expected =
+            snapshot.ok_or_else(|| anyhow::anyhow!("Saved session snapshot is missing"))?;
+        anyhow::ensure!(
+            session.id == expected.id && session.password == expected.password,
+            "Saved session changed"
+        );
     }
     let identity = session.identity(sessions);
     let identity = if launch.no_writeback {
@@ -373,12 +381,15 @@ pub fn session_window_args(sessions: &[Session], session: &Session) -> Option<Ve
     // or a deleted row falls through to a sibling on that host.
     args.push("--session-name".to_string());
     args.push(session.name.clone());
-    // A shared ID is not a name. The child must reject a replacement that
-    // reused the name and account with a different ID, and must not store a
-    // password for that launch.
+    // A shared ID is not a name. Pass the selected row through a private
+    // snapshot so a sibling that keeps the ID and takes this name is rejected,
+    // and do not store a password for that launch.
     if !session.id.is_empty() {
+        let snapshot = write_launch_snapshot(session)?;
         args.push("--expect-id".to_string());
         args.push(session.id.clone());
+        args.push("--session-snapshot".to_string());
+        args.push(snapshot);
     }
     if id_is_duplicated(sessions, &session.id) {
         args.push("--no-session-writeback".to_string());
@@ -403,6 +414,31 @@ fn launch_account_args(session: &Session) -> Vec<String> {
         args.push(username.clone());
     }
     args
+}
+
+fn read_launch_snapshot(path: Option<&str>) -> Result<Option<Session>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(path)
+        .map_err(|error| anyhow::anyhow!("Saved session snapshot is missing: {error}"));
+    let _ = std::fs::remove_file(path);
+    Ok(Some(serde_json::from_slice(&bytes?)?))
+}
+
+fn write_launch_snapshot(session: &Session) -> Option<String> {
+    let path = std::env::temp_dir().join(format!(
+        "ironvnc-launch-{}-{}.json",
+        std::process::id(),
+        rand::random::<u128>()
+    ));
+    let bytes = serde_json::to_vec(session).ok()?;
+    let file = create_private(&path).ok()?;
+    if write_private(file, &bytes).is_err() {
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    Some(path.display().to_string())
 }
 
 pub fn new_id() -> String {
@@ -657,7 +693,12 @@ fn config_path() -> PathBuf {
 
 /// The path the app reads from and writes to (shown in the UI).
 pub fn path() -> PathBuf {
-    exe_path().unwrap_or_else(config_path)
+    if let Some(primary) = exe_path() {
+        if matches!(belongs_to_other_user(&primary), Ok(false)) {
+            return primary;
+        }
+    }
+    config_path()
 }
 
 pub fn display_path() -> String {
@@ -665,15 +706,52 @@ pub fn display_path() -> String {
 }
 
 pub fn load() -> Result<Vec<Session>> {
-    if let Some(path) = exe_path() {
-        if let Some(sessions) = read_session_file(&path)? {
-            return Ok(sessions);
+    load_from(exe_path().as_deref(), &config_path())
+}
+
+fn load_from(
+    primary: Option<&std::path::Path>,
+    personal: &std::path::Path,
+) -> Result<Vec<Session>> {
+    if let Some(path) = primary {
+        if !belongs_to_other_user(path)? {
+            if let Some(sessions) = read_session_file(path)? {
+                return Ok(sessions);
+            }
         }
     }
-    if let Some(sessions) = read_session_file(&config_path())? {
+    if let Some(sessions) = read_session_file(personal)? {
         return Ok(sessions);
     }
     Ok(Vec::new())
+}
+
+/// True when the executable-adjacent file is another user's store. A later
+/// read would fail before the personal config, so callers use that config.
+fn belongs_to_other_user(path: &std::path::Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(path) {
+            Ok(metadata) => Ok(metadata.uid() != current_uid()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(true),
+            Err(error) => Err(anyhow::anyhow!("sessions file is unreadable: {error}")),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(false)
+    }
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
 }
 
 /// `Ok(None)` is a missing file. A read or parse error is not an empty list.
@@ -702,7 +780,11 @@ pub fn save(sessions: &[Session]) -> Result<()> {
         sessions: sessions.to_vec(),
     };
     let json = serde_json::to_string_pretty(&store)?;
-    save_paths(json.as_bytes(), exe_path().as_deref(), &config_path())
+    let primary = match exe_path() {
+        Some(path) if !belongs_to_other_user(&path)? => Some(path),
+        _ => None,
+    };
+    save_paths(json.as_bytes(), primary.as_deref(), &config_path())
 }
 
 /// Write `bytes` to the primary sessions file, or to `fallback` only when a
@@ -761,24 +843,174 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn create_private(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
     #[cfg(unix)]
     {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
-    }
-    let file = options.open(path)?;
-    #[cfg(unix)]
-    {
+        let file = options.open(path)?;
         use std::os::unix::fs::PermissionsExt;
         if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
             drop(file);
             let _ = std::fs::remove_file(path);
             return Err(error);
         }
+        Ok(file)
     }
-    Ok(file)
+    #[cfg(windows)]
+    {
+        create_private_windows(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    }
+}
+
+#[cfg(windows)]
+fn create_private_windows(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut std::ffi::c_void,
+        inherit: i32,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string: *const u16,
+            revision: u32,
+            descriptor: *mut *mut std::ffi::c_void,
+            size: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const SecurityAttributes,
+            disposition: u32,
+            flags: u32,
+            template: *mut std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+        fn LocalFree(memory: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+        fn GetLastError() -> u32;
+    }
+
+    const SDDL_REVISION_1: u32 = 1;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const CREATE_NEW: u32 = 1;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+
+    // Protected DACL, full access for the owner only, no inherited grants.
+    let sddl: Vec<u16> = "D:P(A;;FA;;;OW)\0".encode_utf16().collect();
+    let mut descriptor = std::ptr::null_mut();
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let security = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor,
+        inherit: 0,
+    };
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &security,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    let error = unsafe { GetLastError() };
+    unsafe {
+        LocalFree(descriptor);
+    }
+    if handle.is_null() || handle as isize == -1 {
+        return Err(std::io::Error::from_raw_os_error(error as i32));
+    }
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+#[cfg(windows)]
+fn windows_dacl_is_owner_only(path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetFileSecurityW(
+            name: *const u16,
+            requested: u32,
+            descriptor: *mut std::ffi::c_void,
+            length: u32,
+            needed: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorControl(
+            descriptor: *const std::ffi::c_void,
+            control: *mut u16,
+            revision: *mut u32,
+        ) -> i32;
+    }
+
+    const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    const SE_DACL_PROTECTED: u16 = 0x1000;
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut needed = 0u32;
+    unsafe {
+        GetFileSecurityW(
+            wide.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if needed == 0 {
+        return false;
+    }
+    let mut buffer = vec![0u8; needed as usize];
+    let ok = unsafe {
+        GetFileSecurityW(
+            wide.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let mut control = 0u16;
+    let mut revision = 0u32;
+    let described = unsafe {
+        GetSecurityDescriptorControl(buffer.as_ptr().cast(), &mut control, &mut revision)
+    };
+    described != 0 && control & SE_DACL_PROTECTED != 0
 }
 
 fn write_private(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
@@ -1202,6 +1434,24 @@ mod tests {
     }
 
     #[test]
+    fn shared_id_launch_rejects_a_renamed_sibling() {
+        let mut selected = account("A", "alice", "selected secret");
+        selected.id = "shared".into();
+        let mut sibling = account("B", "alice", "sibling secret");
+        sibling.id = "shared".into();
+        let argv = session_window_args(&[selected.clone(), sibling.clone()], &selected).unwrap();
+        assert!(argv.iter().any(|arg| arg == "--no-session-writeback"));
+        assert!(argv.iter().any(|arg| arg == "--session-snapshot"));
+        let launch = saved_launch_from_argv(&argv);
+        sibling.name = "A".into();
+        let child = vec![sibling.clone()];
+        assert!(open_saved_launch(&child, &launch).is_err());
+        assert_eq!(child[0].password, "sibling secret");
+        assert_eq!(child[0].name, "A");
+        assert_eq!(child[0].id, "shared");
+    }
+
+    #[test]
     fn deleted_name_does_not_open_a_host_fallback_sibling() {
         let mut selected = account("A", "alice", "selected secret");
         selected.host = "A".into();
@@ -1446,6 +1696,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn other_users_primary_does_not_hide_the_personal_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-foreign-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked = dir.join("exe");
+        std::fs::create_dir(&blocked).unwrap();
+        let primary = blocked.join("sessions.json");
+        std::fs::write(&primary, b"{}").unwrap();
+        let personal = dir.join("personal.json");
+        let personal_body = r#"{"sessions":[{"name":"Mine","host":"desktop.example","port":5900,"password":"mine","id":"","username":null,"ssh_user":""}]}"#;
+        std::fs::write(&personal, personal_body).unwrap();
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let loaded = load_from(Some(&primary), &personal);
+        let saved = {
+            let row = account("Mine", "alice", "updated");
+            let bytes = serde_json::to_vec(&Store {
+                sessions: vec![row],
+            })
+            .unwrap();
+            if belongs_to_other_user(&primary).unwrap() {
+                save_paths(&bytes, None, &personal)
+            } else {
+                save_paths(&bytes, Some(&primary), &personal)
+            }
+        };
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let loaded = loaded.expect("personal sessions stay reachable");
+        assert_eq!(loaded[0].name, "Mine");
+        assert_eq!(loaded[0].password, "mine");
+        assert!(saved.is_ok());
+        let personal_sessions =
+            parse_sessions(&std::fs::read_to_string(&personal).unwrap()).unwrap();
+        assert_eq!(personal_sessions[0].password, "updated");
+        assert_eq!(std::fs::read(&primary).unwrap(), b"{}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_session_file_does_not_inherit_directory_access() {
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-dacl-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let primary = dir.join("sessions.json");
+        let fallback = dir.join("fallback.json");
+        save_paths(br#"{"sessions":[]}"#, Some(&primary), &fallback).unwrap();
+        assert!(windows_dacl_is_owner_only(&primary));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn empty_id_selection_does_not_open_a_row_that_gained_an_id() {
         let mut legacy = account("A", "alice", "old secret");
@@ -1584,6 +1895,7 @@ mod tests {
             no_writeback: false,
             expect_empty_id: false,
             expect_id: None,
+            snapshot: None,
         };
         let mut host = None;
         let mut port = None;
@@ -1610,6 +1922,7 @@ mod tests {
                     continue;
                 }
                 "--expect-id" => launch.expect_id = value.map(str::to_string),
+                "--session-snapshot" => launch.snapshot = value.map(str::to_string),
                 _ => {}
             }
             index += if value.is_some() && (arg.starts_with("--session") || arg == "--expect-id") {

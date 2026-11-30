@@ -1108,6 +1108,7 @@ impl VncApp {
         let mut connect_idx: Option<usize> = None;
         let mut delete_idx: Option<usize> = None;
         let mut select_idx: Option<usize> = None;
+        let mut reload = false;
 
         let session_data: Vec<(usize, String, bool)> = self
             .sessions
@@ -1192,7 +1193,7 @@ impl VncApp {
                 ui.horizontal(|ui| {
                     let can = !self.sf_host.is_empty();
                     if ui.button("Reload").clicked() {
-                        self.reload_saved_sessions();
+                        reload = true;
                     }
                     if ui.add_enabled(can, egui::Button::new("Save")).clicked() {
                         self.save_session_form();
@@ -1212,6 +1213,28 @@ impl VncApp {
 
         self.show_sessions = open;
 
+        let loaded = if reload {
+            Some(sessions::load().map_err(|error| error.to_string()))
+        } else {
+            None
+        };
+        self.finish_session_window(loaded, select_idx, delete_idx, connect_idx, |sessions| {
+            sessions::save(sessions).map_err(|error| error.to_string())
+        });
+    }
+
+    fn finish_session_window(
+        &mut self,
+        reload: Option<Result<Vec<Session>, String>>,
+        select_idx: Option<usize>,
+        delete_idx: Option<usize>,
+        mut connect_idx: Option<usize>,
+        write: impl FnOnce(&[Session]) -> Result<(), String>,
+    ) {
+        if let Some(loaded) = reload {
+            let _ = self.reload_sessions_from(loaded);
+            return;
+        }
         if let Some(i) = select_idx {
             self.session_selected = Some(i);
             if let Some(s) = self.sessions.get(i) {
@@ -1225,7 +1248,7 @@ impl VncApp {
             }
         }
         if let Some(i) = delete_idx {
-            if self.delete_saved_session(i) {
+            if self.delete_saved_session_with(i, write) {
                 connect_idx = Self::session_index_after_removal(connect_idx, i);
             }
         }
@@ -1369,9 +1392,33 @@ impl VncApp {
     }
 
     fn save_sessions_with(&mut self, write: impl FnOnce(&[Session]) -> Result<(), String>) -> bool {
+        let reload = if self.persist_sessions {
+            Some(sessions::load().map_err(|error| error.to_string()))
+        } else {
+            None
+        };
+        self.save_with_reload(reload, write)
+    }
+
+    fn save_with_reload(
+        &mut self,
+        reload: Option<Result<Vec<Session>, String>>,
+        write: impl FnOnce(&[Session]) -> Result<(), String>,
+    ) -> bool {
         if !self.sessions_writable {
             self.block_session_write();
             return false;
+        }
+        if let Some(loaded) = reload {
+            let editing = self.sf_editing;
+            if !self.reload_sessions_from(loaded) {
+                return false;
+            }
+            if editing.is_some() && self.sf_editing.is_none() {
+                self.status_msg =
+                    "Error: That saved session changed. Select it again before saving.".to_string();
+                return false;
+            }
         }
         let Some(staged) = self.stage_session_form() else {
             return false;

@@ -101,6 +101,10 @@ struct Args {
     /// The parent row's ID. A name launch must still find this ID.
     #[arg(long, hide = true)]
     expect_id: Option<String>,
+
+    /// Private snapshot of the row a shared-ID launch must still match.
+    #[arg(long, hide = true)]
+    session_snapshot: Option<String>,
 }
 
 fn launch_account(args: &Args) -> Result<sessions::LaunchAccount> {
@@ -144,6 +148,7 @@ fn saved_launch(args: &Args) -> Result<Option<sessions::SavedLaunch>> {
         no_writeback: args.no_session_writeback,
         expect_empty_id: args.expect_empty_id,
         expect_id: args.expect_id.clone(),
+        snapshot: args.session_snapshot.clone(),
     }))
 }
 

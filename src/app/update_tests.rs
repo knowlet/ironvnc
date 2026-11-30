@@ -585,6 +585,78 @@ fn removing_one_shared_id_keeps_the_other_instance() {
 }
 
 #[test]
+fn label_only_save_reloads_a_rotated_password() {
+    let mut app = session_editor(2, 1);
+    let baseline = app.sessions[1].clone();
+    app.sf_baseline = Some(baseline.clone());
+    app.sf_name = "Renamed".into();
+    let mut disk = app.sessions.clone();
+    disk[1].password = "rotated-password".into();
+    let mut written = None;
+    assert!(app.save_with_reload(Some(Ok(disk)), |sessions| {
+        written = Some(sessions.to_vec());
+        Ok(())
+    }));
+    let written = written.expect("save writes the reloaded row");
+    let row = written
+        .iter()
+        .find(|session| session.id == baseline.id)
+        .expect("edited row");
+    assert_eq!(row.name, "Renamed");
+    assert_eq!(row.password, "rotated-password");
+    assert_eq!(app.sf_name, "Renamed");
+}
+
+#[test]
+fn failed_reload_before_save_keeps_the_draft() {
+    let mut app = session_editor(1, 0);
+    app.sf_baseline = Some(app.sessions[0].clone());
+    app.sf_name = "Renamed".into();
+    let before = app.sessions.clone();
+    assert!(
+        !app.save_with_reload(Some(Err("malformed JSON".into())), |_| {
+            panic!("writer must not run")
+        })
+    );
+    assert_eq!(app.sessions, before);
+    assert_eq!(app.sf_name, "Renamed");
+    assert!(!app.sessions_writable);
+}
+
+#[test]
+fn reload_cancels_a_queued_delete() {
+    let mut app = session_editor(2, 0);
+    let kept = app.sessions[1].clone();
+    let mut written = None;
+    app.finish_session_window(
+        Some(Ok(vec![kept.clone()])),
+        None,
+        Some(0),
+        None,
+        |sessions| {
+            written = Some(sessions.to_vec());
+            Ok(())
+        },
+    );
+    assert!(written.is_none());
+    assert_eq!(app.sessions, vec![kept]);
+}
+
+#[test]
+fn queued_delete_uses_the_production_writer() {
+    let mut app = session_editor(2, 0);
+    let kept = app.sessions[1].clone();
+    let mut written = None;
+    app.finish_session_window(None, None, Some(0), None, |sessions| {
+        written = Some(sessions.to_vec());
+        Ok(())
+    });
+    let written = written.expect("delete writes the staged list");
+    assert_eq!(written, vec![kept.clone()]);
+    assert_eq!(app.sessions, vec![kept]);
+}
+
+#[test]
 fn label_only_save_keeps_a_password_changed_on_reload() {
     let mut app = session_editor(2, 1);
     let baseline = app.sessions[1].clone();
