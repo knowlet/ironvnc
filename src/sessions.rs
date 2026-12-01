@@ -1140,22 +1140,9 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<(
 fn install_without_replace(temp: &std::path::Path, dest: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::ffi::OsStrExt;
-        let from = std::ffi::CString::new(temp.as_os_str().as_bytes())
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-        let to = std::ffi::CString::new(dest.as_os_str().as_bytes())
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-        unsafe extern "C" {
-            fn link(from: *const i8, to: *const i8) -> i32;
-        }
-        let rc = unsafe { link(from.as_ptr(), to.as_ptr()) };
-        let error = std::io::Error::last_os_error();
+        let result = std::fs::hard_link(temp, dest);
         let _ = std::fs::remove_file(temp);
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(error)
-        }
+        result
     }
     #[cfg(windows)]
     {
@@ -1513,17 +1500,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let primary = dir.join("sessions.json");
-        // DELETE only: the owner query itself is denied.
-        create_windows_file_without_read(&primary, "D:P(A;;SD;;;OW)", 0x0001_0000).unwrap();
+        // A same-owner DACL without READ_CONTROL does not guarantee a denied
+        // ownership query. Classic DeleteFileW leaves the file delete-pending
+        // while this handle is open: even the owner cannot reopen it by name.
+        // Do not use std::fs::remove_file, which can request POSIX deletion.
+        use std::io::Read;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn DeleteFileW(name: *const u16) -> i32;
+        }
+        std::fs::write(&primary, b"original primary").unwrap();
+        let mut held = std::fs::File::open(&primary).unwrap();
+        let wide: Vec<_> = primary.as_os_str().encode_wide().chain(Some(0)).collect();
+        assert_ne!(
+            unsafe { DeleteFileW(wide.as_ptr()) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            windows_current_user_owns(&primary),
+            Err(std::io::ErrorKind::PermissionDenied),
+            "the actual Windows ownership query must be denied"
+        );
         let personal = dir.join("personal.json");
         let personal_body = r#"{"sessions":[{"name":"Mine","host":"desktop.example","port":5900,"password":"mine","id":"","username":null,"ssh_user":""}]}"#;
         std::fs::write(&personal, personal_body).unwrap();
         assert!(belongs_to_other_user(&primary).unwrap());
         let loaded = load_from(Some(&primary), &personal).expect("personal store is readable");
         assert_eq!(loaded[0].password, "mine");
-        assert!(!use_primary_for_save(&primary).unwrap());
-        let _ = std::fs::remove_file(&primary);
-        let _ = std::fs::remove_dir_all(&dir);
+        let selected = use_primary_for_save(&primary)
+            .unwrap()
+            .then_some(primary.as_path());
+        assert!(selected.is_none());
+        let updated = serde_json::to_vec(&Store {
+            sessions: vec![account("Mine", "alice", "updated")],
+        })
+        .unwrap();
+        save_paths(&updated, selected, &personal).unwrap();
+        assert_eq!(
+            load_from(Some(&primary), &personal).unwrap()[0].password,
+            "updated"
+        );
+        let mut original = String::new();
+        held.read_to_string(&mut original).unwrap();
+        assert_eq!(original, "original primary");
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
