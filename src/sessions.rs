@@ -1500,25 +1500,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let primary = dir.join("sessions.json");
-        // A same-owner DACL without READ_CONTROL does not guarantee a denied
-        // ownership query. Classic DeleteFileW leaves the file delete-pending
-        // while this handle is open: even the owner cannot reopen it by name.
-        // Do not use std::fs::remove_file, which can request POSIX deletion.
+        // The old same-owner DACL did not reliably deny the owner query. Set
+        // classic delete disposition (not POSIX unlink) while a reader is open:
+        // reopening the name is denied until the final handle closes.
         use std::io::Read;
-        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_DISPOSITION_INFO: i32 = 4;
         #[link(name = "kernel32")]
         extern "system" {
-            fn DeleteFileW(name: *const u16) -> i32;
+            fn SetFileInformationByHandle(
+                file: std::os::windows::io::RawHandle,
+                class: i32,
+                buffer: *mut std::ffi::c_void,
+                size: u32,
+            ) -> i32;
         }
         std::fs::write(&primary, b"original primary").unwrap();
         let mut held = std::fs::File::open(&primary).unwrap();
-        let wide: Vec<_> = primary.as_os_str().encode_wide().chain(Some(0)).collect();
-        assert_ne!(
-            unsafe { DeleteFileW(wide.as_ptr()) },
-            0,
-            "{}",
-            std::io::Error::last_os_error()
-        );
+        let marker = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .open(&primary)
+            .unwrap();
+        // FILE_DISPOSITION_INFO contains a single Win32 BOOLEAN (one byte).
+        let mut delete = 1u8;
+        let marked = unsafe {
+            SetFileInformationByHandle(
+                marker.as_raw_handle(),
+                FILE_DISPOSITION_INFO,
+                std::ptr::from_mut(&mut delete).cast(),
+                std::mem::size_of_val(&delete) as u32,
+            )
+        };
+        assert_ne!(marked, 0, "{}", std::io::Error::last_os_error());
+        drop(marker);
         assert_eq!(
             windows_current_user_owns(&primary),
             Err(std::io::ErrorKind::PermissionDenied),
