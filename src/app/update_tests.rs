@@ -386,17 +386,21 @@ fn reloading_after_external_deletion_keeps_the_last_session_editable() {
 }
 
 #[test]
-fn reloading_without_the_edited_session_preserves_a_new_draft() {
+fn reloading_without_the_edited_session_preserves_an_invalidated_draft() {
     let mut app = session_editor(3, 1);
     let remaining = vec![app.sessions[0].clone(), app.sessions[2].clone()];
-    let removed_id = app.sessions[1].id.clone();
     app.replace_sessions(remaining.clone());
     assert_eq!(app.session_selected, None);
     assert_eq!(app.sf_editing, None);
-    app.apply_session_form();
-    assert_eq!(&app.sessions[..2], remaining);
-    assert_ne!(app.sessions[2].id, removed_id);
-    assert_eq!(app.sessions[2].name, "Session 1");
+    assert!(app.sf_edit_invalidated);
+    assert!(!app.apply_session_form());
+    assert_eq!(app.sessions, remaining);
+    assert_eq!(app.sf_name, "Session 1");
+
+    app.reset_session_form();
+    app.sf_host = "intended-new-host.invalid".into();
+    assert!(app.apply_session_form());
+    assert_eq!(app.sessions[2].host, "intended-new-host.invalid");
     assert!(app.sessions[2].ssh_user.is_empty());
 }
 
@@ -529,21 +533,18 @@ fn reloading_a_shared_id_does_not_overwrite_the_surviving_session() {
     let mut app = session_editor(2, 1);
     share_id(&mut app);
     let survivor = app.sessions[0].clone();
-    let removed = app.sessions[1].clone();
     app.sf_name = "Edited duplicate".into();
     app.sf_password = "edited-secret".into();
     app.replace_sessions(vec![survivor.clone()]);
     assert_eq!(app.session_selected, None);
     assert_eq!(app.sf_editing, None);
-    app.apply_session_form();
+    assert!(!app.apply_session_form());
     assert_eq!(app.sessions[0], survivor);
     assert_ne!(app.sessions[0].name, "Edited duplicate");
     assert_ne!(app.sessions[0].password, "edited-secret");
-    assert_eq!(app.sessions.len(), 2);
-    assert_eq!(app.sessions[1].name, "Edited duplicate");
-    assert_eq!(app.sessions[1].password, "edited-secret");
-    assert_ne!(app.sessions[1].id, survivor.id);
-    assert_ne!(app.sessions[1].id, removed.id);
+    assert_eq!(app.sessions.len(), 1);
+    assert_eq!(app.sf_name, "Edited duplicate");
+    assert_eq!(app.sf_password, "edited-secret");
 }
 
 #[test]
@@ -608,6 +609,33 @@ fn label_only_save_reloads_a_rotated_password() {
 }
 
 #[test]
+fn save_retries_cannot_recreate_an_externally_deleted_session() {
+    let mut app = session_editor(2, 1);
+    let kept = app.sessions[0].clone();
+    app.sf_baseline = Some(app.sessions[1].clone());
+    app.sf_name = "Unsaved edit".into();
+    for _ in 0..2 {
+        assert!(!app.save_with_reload(Some(Ok(vec![kept.clone()])), |_| {
+            panic!("the stale edit must not write, including on retry")
+        }));
+    }
+    assert_eq!(app.sessions, vec![kept.clone()]);
+    assert_eq!(app.sf_name, "Unsaved edit");
+    assert!(app.status_msg.contains("changed"));
+
+    app.finish_session_window(None, Some(0), None, None, |_| {
+        panic!("selecting a row must not write")
+    });
+    app.sf_name = "Deliberate edit".into();
+    assert!(app.save_with_reload(Some(Ok(vec![kept.clone()])), |rows| {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, kept.id);
+        assert_eq!(rows[0].name, "Deliberate edit");
+        Ok(())
+    }));
+}
+
+#[test]
 fn failed_reload_before_save_keeps_the_draft() {
     let mut app = session_editor(1, 0);
     app.sf_baseline = Some(app.sessions[0].clone());
@@ -620,7 +648,7 @@ fn failed_reload_before_save_keeps_the_draft() {
     );
     assert_eq!(app.sessions, before);
     assert_eq!(app.sf_name, "Renamed");
-    assert!(!app.sessions_writable);
+    assert!(!app.sessions_writable());
 }
 
 #[test]
@@ -643,7 +671,7 @@ fn reload_cancels_a_queued_delete() {
 }
 
 #[test]
-fn queued_delete_uses_the_production_writer() {
+fn queued_delete_writes_the_staged_list() {
     let mut app = session_editor(2, 0);
     let kept = app.sessions[1].clone();
     let mut written = None;
@@ -730,13 +758,16 @@ fn failed_session_reload_keeps_the_list_and_editor() {
     assert_eq!(app.sf_editing, Some(1));
     assert_eq!(app.sf_name, "Unsaved label");
     assert!(app.sf_baseline.is_some());
-    assert!(app.status_msg.starts_with("Error"));
-    assert!(!app.sessions_writable);
+    assert_eq!(
+        app.session_load_error.as_deref(),
+        Some("sessions file is unreadable")
+    );
+    assert!(!app.sessions_writable());
     assert!(app.reload_sessions_from(Ok(Vec::new())));
     assert!(app.sessions.is_empty());
     assert_eq!(app.sf_editing, None);
     assert!(app.sf_baseline.is_none());
-    assert!(app.sessions_writable);
+    assert!(app.sessions_writable());
 }
 
 #[test]
@@ -745,7 +776,7 @@ fn failed_reload_blocks_save_delete_and_ssh_user_updates() {
     let before = app.sessions.clone();
     app.current_host = before[0].host.clone();
     assert!(!app.reload_sessions_from(Err("malformed JSON".into())));
-    assert!(!app.sessions_writable);
+    assert!(!app.sessions_writable());
     assert!(app
         .save_and_connect_index(|_| panic!("writer must not run"))
         .is_none());
@@ -753,6 +784,31 @@ fn failed_reload_blocks_save_delete_and_ssh_user_updates() {
     assert!(!app.store_ssh_user("other-ssh".into()));
     assert_eq!(app.sessions, before);
     assert!(app.status_msg.contains("Reload"));
+}
+
+#[test]
+fn failed_ssh_user_save_does_not_skip_an_identical_retry() {
+    let mut app = session_editor(2, 0);
+    let before = app.sessions.clone();
+    app.current_host = before[0].host.clone();
+    let user = "new-ssh-user".to_string();
+    let mut expected = before.clone();
+    expected[0].ssh_user = user.clone();
+    assert!(!app.store_ssh_user_with(user.clone(), |staged| {
+        assert_eq!(staged, expected.as_slice());
+        Err("disk full".into())
+    }));
+    assert_eq!(app.sessions, before);
+    assert!(app.status_msg.contains("disk full"));
+
+    let mut written = None;
+    assert!(app.store_ssh_user_with(user.clone(), |staged| {
+        written = Some(staged.to_vec());
+        Ok(())
+    }));
+    assert_eq!(written.as_deref(), Some(expected.as_slice()));
+    assert_eq!(app.sessions, expected);
+    assert!(app.store_ssh_user_with(user, |_| panic!("unchanged row")));
 }
 
 #[test]
@@ -801,10 +857,45 @@ fn failed_rename_keeps_the_draft_until_the_write_succeeds() {
 }
 
 #[test]
+fn session_load_warning_is_visible_during_a_connection_until_reload_succeeds() {
+    let ctx = egui::Context::default();
+    let mut app = VncApp::from_loaded(None, Err("session fixture is unreadable".into()));
+    let (event_tx, event_rx) = crossbeam_channel::unbounded();
+    let (cmd_tx, _commands) = crossbeam_channel::unbounded();
+    app.connection = Some(VncConnection::from_channels(event_rx, cmd_tx));
+    event_tx
+        .send(VncEvent::ClipboardStatus {
+            message: "Active connection status".into(),
+            is_error: false,
+        })
+        .unwrap_or_else(|_| panic!("send status"));
+    app.process_events(&ctx);
+    assert_eq!(app.status_msg, "Active connection status");
+    let warning_visible = |app: &mut VncApp| {
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.render_session_load_warning(ui);
+            });
+        });
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::epaint::Shape::Text(text)
+                if text.galley.job.text.contains("session fixture is unreadable"))
+        })
+    };
+    assert!(warning_visible(&mut app));
+    assert!(app.reload_sessions_from(Ok(Vec::new())));
+    assert!(!warning_visible(&mut app));
+    assert_eq!(app.status_msg, "Active connection status");
+}
+
+#[test]
 fn missing_session_list_cannot_replace_saved_rows() {
     let mut app = VncApp::from_loaded(None, Err("sessions file is unreadable".into()));
     assert!(app.sessions.is_empty());
-    assert!(app.status_msg.contains("unreadable"));
+    assert_eq!(
+        app.session_load_error.as_deref(),
+        Some("sessions file is unreadable")
+    );
     app.sf_name = "Draft".into();
     app.sf_host = "desktop.example".into();
     app.sf_password = "secret".into();
@@ -814,6 +905,10 @@ fn missing_session_list_cannot_replace_saved_rows() {
     assert!(app.sessions.is_empty());
     assert_eq!(app.sf_name, "Draft");
     assert!(app.status_msg.contains("Reload"));
+    assert!(!app.save_with_reader(
+        || panic!("reader must not touch the session store"),
+        |_| panic!("writer must not touch the session store"),
+    ));
 
     let mut existing = app.sessions.clone();
     existing.push(Session {
@@ -827,7 +922,7 @@ fn missing_session_list_cannot_replace_saved_rows() {
     });
     assert!(app.reload_sessions_from(Ok(existing)));
     assert_eq!(app.sessions[0].name, "Kept");
-    assert!(app.sessions_writable);
+    assert!(app.sessions_writable());
     assert_eq!(app.sf_name, "Draft");
 }
 

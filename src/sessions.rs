@@ -1,6 +1,9 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -211,15 +214,14 @@ pub struct SavedLaunch {
     pub expect_empty_id: bool,
     /// A shared ID from the parent. The named row must still have this ID.
     pub expect_id: Option<String>,
-    /// Inherited pipe holding the row a shared-ID launch must still match.
-    pub snapshot: Option<String>,
+    /// The private snapshot supplied by the parent for a shared ID.
+    pub snapshot: Option<LaunchSnapshot>,
 }
 
 pub fn open_saved_launch<'a>(
     sessions: &'a [Session],
     launch: &SavedLaunch,
 ) -> Result<(&'a Session, SessionIdentity)> {
-    let snapshot = read_launch_snapshot(launch.snapshot.as_deref())?;
     let session =
         if let Some(id) = launch.id.as_deref() {
             let name = launch.expected_name.as_deref().ok_or_else(|| {
@@ -243,10 +245,14 @@ pub fn open_saved_launch<'a>(
         anyhow::bail!("Saved session no longer has an empty ID");
     }
     if launch.expect_id.is_some() || launch.snapshot.is_some() {
-        let expected =
-            snapshot.ok_or_else(|| anyhow::anyhow!("Saved session snapshot is missing"))?;
+        let expected = launch
+            .snapshot
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Saved session snapshot is missing"))?;
         anyhow::ensure!(
-            session.id == expected.id && session.password == expected.password,
+            Some(session.id.as_str()) == launch.expect_id.as_deref()
+                && session.id == expected.0
+                && session.password == expected.1,
             "Saved session changed"
         );
     }
@@ -314,43 +320,96 @@ fn one_row(sessions: &[Session], matches: impl Fn(&Session) -> bool) -> Option<u
     found.next().is_none().then_some(index)
 }
 
-/// Arguments for opening `stale` after `fresh` was loaded.
-/// A shared ID in the displayed list keeps credential writeback disabled
-/// even when the reloaded list has only one row left with that ID.
+/// The launch arguments contain no password. A bounded snapshot, when needed,
+/// is transferred separately through the explicitly piped stdin of the child.
+pub struct WindowLaunch {
+    pub args: Vec<String>,
+    snapshot: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl std::fmt::Debug for WindowLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowLaunch")
+            .field("has_snapshot", &self.snapshot.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WindowLaunch {
+    pub fn plain(args: Vec<String>) -> Self {
+        Self {
+            args,
+            snapshot: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn testing_snapshot(&self) -> Option<LaunchSnapshot> {
+        self.snapshot
+            .as_ref()
+            .map(|bytes| read_launch_snapshot(bytes.as_slice()).unwrap())
+    }
+
+    fn require_snapshot(mut self, session: &Session) -> Result<Self, String> {
+        self.snapshot = Some(encode_launch_snapshot(session)?);
+        self.args.extend([
+            "--expect-id".to_string(),
+            session.id.clone(),
+            "--session-snapshot-stdin".to_string(),
+            "--no-session-writeback".to_string(),
+        ]);
+        Ok(self)
+    }
+
+    pub fn spawn(self, command: &mut Command) -> Result<(), String> {
+        command.args(self.args);
+        if self.snapshot.is_some() {
+            command.stdin(Stdio::piped());
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("Could not start the new window: {error}"))?;
+        if let Some(bytes) = self.snapshot {
+            let mut pipe = child
+                .stdin
+                .take()
+                .ok_or("Could not open the saved session snapshot pipe.")?;
+            // The new window can drain its stdin while this worker writes. Never
+            // wait for the child or fill an unread pipe on the UI thread.
+            std::thread::Builder::new().name("session-snapshot".into())
+                .spawn(move || {
+                    if let Err(error) = pipe.write_all(&bytes) {
+                        tracing::warn!(kind = ?error.kind(), "Could not send the saved session snapshot");
+                    }
+                })
+                .map_err(|error| format!("Could not send the saved session snapshot: {error}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// A shared ID in the displayed list must still match the snapshot and
+/// prohibit credential writeback even if the fresh list has just one copy.
 pub fn launch_args_for_saved_row(
     displayed: &[Session],
     fresh: &[Session],
     stale: &Session,
-) -> Result<Vec<String>, String> {
-    let Some(index) = locate_launch_row(displayed, stale, fresh) else {
-        return Err("That saved session changed. Select it again before connecting.".into());
-    };
-    let Some(row) = fresh.get(index) else {
-        return Err("That saved session changed. Select it again before connecting.".into());
-    };
-    let Some(mut args) = session_window_args(fresh, row) else {
-        return Err(
-            "More than one saved session has this name. Give each one a distinct name.".into(),
-        );
-    };
-    // The displayed list can show a shared ID that is unique after reload.
-    // Emit the restriction from that fact. Do not search argument values:
-    // a session name can be the flag text.
-    if !stale.id.is_empty()
-        && id_is_duplicated(displayed, &stale.id)
-        && !id_is_duplicated(fresh, &row.id)
-    {
-        args.push("--no-session-writeback".to_string());
+) -> Result<WindowLaunch, String> {
+    let row = locate_launch_row(displayed, stale, fresh)
+        .and_then(|index| fresh.get(index))
+        .ok_or("That saved session changed. Select it again before connecting.")?;
+    let launch = session_window_args(fresh, row)?;
+    if id_is_duplicated(displayed, &stale.id) && launch.snapshot.is_none() {
+        launch.require_snapshot(row)
+    } else {
+        Ok(launch)
     }
-    Ok(args)
 }
 
-/// Child-process arguments that open `session`.
-///
-/// A shared ID is not passed: after another window saves one copy, that ID
-/// belongs only to the other row. A name or host that matches more than one
-/// row, or a different account, does not launch.
-pub fn session_window_args(sessions: &[Session], session: &Session) -> Option<Vec<String>> {
+pub fn session_window_args(
+    sessions: &[Session],
+    session: &Session,
+) -> Result<WindowLaunch, String> {
     let account_args = launch_account_args(session);
     if !session.id.is_empty() && !id_is_duplicated(sessions, &session.id) {
         let mut args = vec![
@@ -360,46 +419,33 @@ pub fn session_window_args(sessions: &[Session], session: &Session) -> Option<Ve
             session.name.clone(),
         ];
         args.extend(account_args);
-        return Some(args);
+        return Ok(WindowLaunch::plain(args));
     }
+
+    let ambiguous = "More than one saved session has this name. Give each one a distinct name.";
     let key = if session.name.is_empty() {
-        session.host.as_str()
+        &session.host
     } else {
-        session.name.as_str()
+        &session.name
     };
-    let found = find_named(sessions, key).ok()?;
+    let found = find_named(sessions, key).map_err(|_| ambiguous)?;
     if found.name != session.name
         || found.host != session.host
         || found.port != session.port
         || found.username != session.username
     {
-        return None;
+        return Err(ambiguous.into());
     }
     let mut args = vec!["--session".to_string(), key.to_string()];
     args.extend(account_args);
-    // The lookup key may be the host. The child must still require this name,
-    // or a deleted row falls through to a sibling on that host.
-    args.push("--session-name".to_string());
-    args.push(session.name.clone());
-    // A shared ID is not a name. Pass the selected row through a private
-    // snapshot so a sibling that keeps the ID and takes this name is rejected,
-    // and do not store a password for that launch.
-    if !session.id.is_empty() {
-        let snapshot = write_launch_snapshot(session)?;
-        args.push("--expect-id".to_string());
-        args.push(session.id.clone());
-        args.push("--session-snapshot-fd".to_string());
-        args.push(snapshot);
-    }
-    if id_is_duplicated(sessions, &session.id) {
-        args.push("--no-session-writeback".to_string());
-    }
-    // An empty legacy ID must still be empty when the child loads and when
-    // it later stores a password. A recreated row has a new ID.
+    // Reject a fallback to a different row on the same host.
+    args.extend(["--session-name".to_string(), session.name.clone()]);
     if session.id.is_empty() {
         args.push("--expect-empty-id".to_string());
+        Ok(WindowLaunch::plain(args))
+    } else {
+        WindowLaunch::plain(args).require_snapshot(session)
     }
-    Some(args)
 }
 
 fn launch_account_args(session: &Session) -> Vec<String> {
@@ -416,158 +462,50 @@ fn launch_account_args(session: &Session) -> Vec<String> {
     args
 }
 
-fn read_launch_snapshot(fd: Option<&str>) -> Result<Option<Session>> {
-    let Some(fd) = fd else {
-        return Ok(None);
-    };
-    let fd: i64 = fd
-        .parse()
-        .map_err(|_| anyhow::anyhow!("Saved session snapshot is not an open pipe"))?;
-    if fd < 3 {
-        anyhow::bail!("Saved session snapshot is not an open pipe");
-    }
-    let bytes = read_inherited_pipe(fd)
-        .map_err(|error| anyhow::anyhow!("Saved session snapshot is missing: {error}"))?;
-    Ok(Some(serde_json::from_slice(&bytes)?))
-}
+const MAX_LAUNCH_SNAPSHOT_BYTES: usize = 128 * 1024;
 
-fn write_launch_snapshot(session: &Session) -> Option<String> {
-    let bytes = serde_json::to_vec(session).ok()?;
-    let (reader, mut writer) = std::io::pipe().ok()?;
-    use std::io::Write;
-    if writer.write_all(&bytes).is_err() {
-        return None;
-    }
-    drop(writer);
-    Some(raw_pipe_reader(reader).to_string())
-}
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct LaunchSnapshot(String, String);
 
-fn raw_pipe_reader(reader: std::io::PipeReader) -> i64 {
-    #[cfg(unix)]
-    {
-        use std::os::fd::IntoRawFd;
-        reader.into_raw_fd() as i64
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::IntoRawHandle;
-        reader.into_raw_handle() as isize as i64
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        drop(reader);
-        -1
+impl std::fmt::Debug for LaunchSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchSnapshot").finish_non_exhaustive()
     }
 }
 
-pub fn prepare_inherited_snapshot(args: &[impl AsRef<str>]) {
-    if let Some(fd) = snapshot_fd_number(args) {
-        allow_snapshot_inheritance(fd);
+impl Drop for LaunchSnapshot {
+    fn drop(&mut self) {
+        self.1.zeroize();
     }
 }
 
-pub fn close_inherited_snapshot(args: &[impl AsRef<str>]) {
-    if let Some(fd) = snapshot_fd_number(args) {
-        close_raw_pipe(fd);
+fn encode_launch_snapshot(session: &Session) -> Result<Zeroizing<Vec<u8>>, String> {
+    let too_large = "Saved session snapshot is too large. Shorten the session ID or password.";
+    if session.id.len().saturating_add(session.password.len()) > MAX_LAUNCH_SNAPSHOT_BYTES {
+        return Err(too_large.into());
     }
+    let bytes = Zeroizing::new(
+        serde_json::to_vec(&(&session.id, &session.password))
+            .map_err(|_| "Could not prepare the saved session snapshot.")?,
+    );
+    if bytes.len() > MAX_LAUNCH_SNAPSHOT_BYTES {
+        return Err(too_large.into());
+    }
+    Ok(bytes)
 }
 
-fn snapshot_fd_number(args: &[impl AsRef<str>]) -> Option<i64> {
-    let mut args = args.iter().map(|arg| arg.as_ref());
-    while let Some(arg) = args.next() {
-        if arg == "--session-snapshot-fd" {
-            return args
-                .next()
-                .and_then(|value| value.parse().ok())
-                .filter(|fd| *fd >= 3);
-        }
-    }
-    None
-}
-
-fn read_inherited_pipe(fd: i64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    #[cfg(unix)]
-    {
-        use std::os::fd::FromRawFd;
-        let mut file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        return Ok(bytes);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::FromRawHandle;
-        let mut file =
-            unsafe { std::fs::File::from_raw_handle(fd as isize as *mut std::ffi::c_void) };
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        return Ok(bytes);
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = fd;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "snapshot pipes are unavailable",
-        ))
-    }
-}
-
-fn allow_snapshot_inheritance(fd: i64) {
-    #[cfg(unix)]
-    {
-        unsafe extern "C" {
-            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        }
-        const F_GETFD: i32 = 1;
-        const F_SETFD: i32 = 2;
-        const FD_CLOEXEC: i32 = 1;
-        let flags = unsafe { fcntl(fd as i32, F_GETFD) };
-        if flags >= 0 {
-            unsafe {
-                fcntl(fd as i32, F_SETFD, flags & !FD_CLOEXEC);
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
-        }
-        const HANDLE_FLAG_INHERIT: u32 = 1;
-        unsafe {
-            SetHandleInformation(
-                fd as isize as *mut std::ffi::c_void,
-                HANDLE_FLAG_INHERIT,
-                HANDLE_FLAG_INHERIT,
-            );
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = fd;
-    }
-}
-
-fn close_raw_pipe(fd: i64) {
-    #[cfg(unix)]
-    unsafe {
-        use std::os::fd::FromRawFd;
-        drop(std::fs::File::from_raw_fd(fd as i32));
-    }
-    #[cfg(windows)]
-    unsafe {
-        use std::os::windows::io::FromRawHandle;
-        drop(std::fs::File::from_raw_handle(
-            fd as isize as *mut std::ffi::c_void,
-        ));
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = fd;
-    }
+pub fn read_launch_snapshot(input: impl Read) -> Result<LaunchSnapshot> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    input
+        .take((MAX_LAUNCH_SNAPSHOT_BYTES + 1) as u64)
+        .read_to_end(&mut *bytes)
+        .map_err(|error| anyhow::anyhow!("Could not read the saved session snapshot: {error}"))?;
+    anyhow::ensure!(
+        bytes.len() <= MAX_LAUNCH_SNAPSHOT_BYTES,
+        "Saved session snapshot is too large"
+    );
+    serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("Saved session snapshot is invalid or missing"))
 }
 
 pub fn new_id() -> String {
@@ -1103,12 +1041,44 @@ fn already_exists(error: &anyhow::Error) -> bool {
         .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists)
 }
 
+#[cfg(unix)]
+fn resolve_linked_store(path: &std::path::Path) -> Result<Option<std::path::PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(info) if info.file_type().is_symlink() => {}
+        Ok(_) => return Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+    let target = std::fs::canonicalize(path)?;
+    let info = std::fs::symlink_metadata(&target)?;
+    anyhow::ensure!(
+        info.is_file() && info.uid() == current_uid(),
+        "linked sessions store must be a regular file owned by the current user"
+    );
+    anyhow::ensure!(
+        read_session_file(&target)?.is_some(),
+        "linked sessions store is missing or invalid"
+    );
+    Ok(Some(target))
+}
+
 fn write_atomic(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<()> {
-    let parent = path
+    #[cfg(unix)]
+    let linked = if replace {
+        resolve_linked_store(path)?
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let destination = linked.as_deref().unwrap_or(path);
+    #[cfg(not(unix))]
+    let destination = path;
+    let parent = destination
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
-    let file_name = path
+    let file_name = destination
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("sessions file has no name"))?;
     let temp = parent.join(format!(
@@ -1125,10 +1095,23 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<(
         let _ = std::fs::remove_file(&temp);
         return Err(anyhow::anyhow!("sessions file is unwritable: {error}"));
     }
+    #[cfg(unix)]
+    if let Some(target) = &linked {
+        // The link must still refer to the same valid target path.
+        // This is not a lock against unrelated writers in the user's store.
+        match resolve_linked_store(path) {
+            Ok(Some(current)) if &current == target => {}
+            result => {
+                let _ = std::fs::remove_file(&temp);
+                result?;
+                anyhow::bail!("linked sessions store changed while saving");
+            }
+        }
+    }
     let installed = if replace {
-        std::fs::rename(&temp, path)
+        std::fs::rename(&temp, destination)
     } else {
-        install_without_replace(&temp, path)
+        install_without_replace(&temp, destination)
     };
     if let Err(error) = installed {
         let _ = std::fs::remove_file(&temp);
@@ -1865,6 +1848,13 @@ mod tests {
         assert_eq!(sessions[0].password, "old secret");
     }
 
+    impl std::ops::Deref for WindowLaunch {
+        type Target = [String];
+        fn deref(&self) -> &[String] {
+            &self.args
+        }
+    }
+
     #[test]
     fn stale_shared_id_is_not_a_window_argument() {
         let first = shared_account("A");
@@ -1895,7 +1885,7 @@ mod tests {
         let first = shared_account("A");
         let mut twin = first.clone();
         twin.password = "other secret".into();
-        assert!(session_window_args(&[first.clone(), twin], &first).is_none());
+        assert!(session_window_args(&[first.clone(), twin], &first).is_err());
     }
 
     #[test]
@@ -1971,7 +1961,7 @@ mod tests {
         sibling.id = "shared".into();
         let argv = session_window_args(&[selected.clone(), sibling.clone()], &selected).unwrap();
         assert!(argv.iter().any(|arg| arg == "--no-session-writeback"));
-        assert!(argv.iter().any(|arg| arg == "--session-snapshot-fd"));
+        assert!(argv.iter().any(|arg| arg == "--session-snapshot-stdin"));
         let launch = saved_launch_from_argv(&argv);
         sibling.name = "A".into();
         let child = vec![sibling.clone()];
@@ -1982,49 +1972,78 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_argument_does_not_delete_a_document() {
-        let dir = std::env::temp_dir().join(format!(
-            "ironvnc-snapshot-doc-{}-{}",
-            std::process::id(),
-            rand::random::<u32>()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let document = dir.join("notes.txt");
-        std::fs::write(&document, b"keep-me").unwrap();
-        let launch = SavedLaunch {
-            id: None,
-            key: Some("A".into()),
-            expected_name: Some("A".into()),
-            account: None,
-            no_writeback: true,
-            expect_empty_id: false,
-            expect_id: Some("shared".into()),
-            snapshot: Some(document.display().to_string()),
-        };
-        assert!(open_saved_launch(&[], &launch).is_err());
-        assert_eq!(std::fs::read(&document).unwrap(), b"keep-me");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn invalid_snapshot_input_is_rejected_without_diagnostics_echo() {
+        for bytes in [
+            b"".as_slice(),
+            b"not a snapshot",
+            b"[\"cut off",
+            b"[\"a\",\"b\"] {}",
+        ] {
+            let error = read_launch_snapshot(bytes).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Saved session snapshot is invalid or missing"
+            );
+        }
+        let overflow = vec![b' '; MAX_LAUNCH_SNAPSHOT_BYTES + 7];
+        assert!(read_launch_snapshot(overflow.as_slice())
+            .unwrap_err()
+            .to_string()
+            .contains("too large"));
     }
 
     #[test]
-    fn closing_a_snapshot_pipe_leaves_no_password_file() {
-        let mut selected = account("A", "alice", "selected secret");
-        selected.id = "shared".into();
-        let mut sibling = account("B", "alice", "sibling secret");
-        sibling.id = "shared".into();
-        let argv = session_window_args(&[selected.clone(), sibling], &selected).unwrap();
-        assert!(argv.iter().any(|arg| arg == "--session-snapshot-fd"));
-        assert!(!argv.iter().any(|arg| arg.contains("selected secret")));
-        close_inherited_snapshot(&argv);
-        #[cfg(unix)]
-        {
-            let fd = snapshot_fd_number(&argv).unwrap() as i32;
-            unsafe extern "C" {
-                fn fcntl(fd: i32, cmd: i32) -> i32;
+    fn snapshots_stay_out_of_argv_and_oversize_is_not_a_name_conflict() {
+        let mut selected = shared_account("--session-snapshot-stdin");
+        selected.password = "fixture only".into();
+        let mut sibling = selected.clone();
+        sibling.name = "Elsewhere".into();
+        let argv = session_window_args(&[selected.clone(), sibling.clone()], &selected).unwrap();
+        assert!(!argv.args.iter().any(|arg| arg.contains("fixture only")));
+        assert_eq!(
+            saved_launch_from_argv(&argv).snapshot.unwrap().1.as_str(),
+            "fixture only"
+        );
+        selected.password = "x".repeat(MAX_LAUNCH_SNAPSHOT_BYTES);
+        let error = session_window_args(&[selected.clone(), sibling], &selected).unwrap_err();
+        assert!(error.contains("snapshot is too large"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn large_snapshot_is_written_after_child_can_read() {
+        let mut selected = shared_account("Large");
+        selected.password = "x".repeat(96 * 1024);
+        let bytes = encode_launch_snapshot(&selected).unwrap();
+        assert!(bytes.len() > 64 * 1024);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done, output) = std::io::pipe().unwrap();
+        let runner = std::thread::spawn(move || {
+            WindowLaunch {
+                args: vec!["-c".into(), "sleep 3; wc -c".into()],
+                snapshot: Some(bytes),
             }
-            assert_eq!(unsafe { fcntl(fd, 1) }, -1);
-        }
+            .spawn(Command::new("/bin/sh").stdout(output))
+            .unwrap();
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = String::new();
+            let mut done = done;
+            done.read_to_string(&mut bytes).unwrap();
+            tx.send(bytes).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(8))
+                .unwrap()
+                .trim()
+                .parse::<usize>()
+                .unwrap()
+                > 64 * 1024
+        );
+        runner.join().unwrap();
     }
 
     #[cfg(unix)]
@@ -2096,6 +2115,9 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["--session-name", "A"]));
         let launch = saved_launch_from_argv(&args);
         assert!(launch.no_writeback);
+        let mut replaced = fresh.clone();
+        replaced[0].password = "replacement fixture".into();
+        assert!(open_saved_launch(&replaced, &launch).is_err());
         let (opened, identity) = open_saved_launch(&fresh, &launch).unwrap();
         assert_eq!(opened.name, "A");
         let mut loaded = fresh;
@@ -2273,6 +2295,64 @@ mod tests {
         assert_eq!(std::fs::read(&secret).unwrap(), b"do-not-truncate");
         assert_eq!(std::fs::read(&primary).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_save_preserves_an_owned_relative_store_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-linked-store-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("real.json");
+        let primary = dir.join("sessions.json");
+        let alias = dir.join("other.json");
+        let fallback = dir.join("personal.json");
+        std::fs::write(&target, br#"{"sessions":[]}"#).unwrap();
+        symlink("real.json", &primary).unwrap();
+        symlink("real.json", &alias).unwrap();
+
+        let bytes = serde_json::to_vec(&Store {
+            sessions: vec![account("Mine", "alice", "updated")],
+        })
+        .unwrap();
+        save_paths(&bytes, Some(&primary), &fallback).unwrap();
+        assert!(std::fs::symlink_metadata(&primary).unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_link(&primary).unwrap(),
+            std::path::Path::new("real.json")
+        );
+        assert_eq!(std::fs::read(&alias).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!fallback.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_save_rejects_an_invalid_target_without_replacing_the_link() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!(
+            "ironvnc-invalid-linked-store-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("other.txt");
+        let fallback = dir.join("personal.json");
+        std::fs::write(&target, b"not a session store").unwrap();
+        symlink("other.txt", &fallback).unwrap();
+
+        assert!(save_paths(br#"{"sessions":[]}"#, None, &fallback).is_err());
+        assert!(std::fs::symlink_metadata(&fallback).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"not a session store");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
@@ -2490,7 +2570,8 @@ mod tests {
         assert!(!sessions[0].id.is_empty());
     }
 
-    fn saved_launch_from_argv(argv: &[String]) -> SavedLaunch {
+    fn saved_launch_from_argv(plan: &WindowLaunch) -> SavedLaunch {
+        let argv = &plan.args;
         let mut launch = SavedLaunch {
             id: None,
             key: None,
@@ -2526,7 +2607,13 @@ mod tests {
                     continue;
                 }
                 "--expect-id" => launch.expect_id = value.map(str::to_string),
-                "--session-snapshot-fd" => launch.snapshot = value.map(str::to_string),
+                "--session-snapshot-stdin" => {
+                    launch.snapshot = Some(
+                        read_launch_snapshot(plan.snapshot.as_ref().unwrap().as_slice()).unwrap(),
+                    );
+                    index += 1;
+                    continue;
+                }
                 _ => {}
             }
             index += if value.is_some() && (arg.starts_with("--session") || arg == "--expect-id") {

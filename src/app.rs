@@ -10,9 +10,9 @@ pub use profile_cpu::run_cpu_profile;
 pub struct VncApp {
     profile: profile_cpu::UiProfile,
     persist_sessions: bool,
-    /// False when startup had no readable session list. Writes stay blocked
-    /// until a later reload succeeds.
-    sessions_writable: bool,
+    /// Keep store errors independent of connection status. Writes remain
+    /// blocked until the saved sessions can be read again.
+    session_load_error: Option<String>,
     // Toolbar address field ("host" or "host:port")
     address_input: String,
 
@@ -41,6 +41,9 @@ pub struct VncApp {
     sf_username: String,
     sf_password: String,
     sf_editing: Option<usize>,
+    /// A refreshed list no longer identifies the row being edited. Keep the
+    /// draft inputs, but do not treat them as a new session on a save retry.
+    sf_edit_invalidated: bool,
     /// Row as it was when editing started. Used so a later reload can keep
     /// fields the user did not change.
     sf_baseline: Option<Session>,
@@ -183,17 +186,12 @@ impl VncApp {
         initial: Option<ConnectionParams>,
         loaded: Result<Vec<Session>, String>,
     ) -> Self {
-        let (sessions, load_error, writable) = match loaded {
-            Ok(sessions) => (sessions, None, true),
-            Err(error) => (Vec::new(), Some(error), false),
+        let (sessions, load_error) = match loaded {
+            Ok(sessions) => (sessions, None),
+            Err(error) => (Vec::new(), Some(error)),
         };
         let mut app = Self::with_sessions(initial, sessions);
-        app.sessions_writable = writable;
-        if app.connection.is_none() {
-            if let Some(error) = load_error {
-                app.status_msg = format!("Error: {error}");
-            }
-        }
+        app.session_load_error = load_error;
         app
     }
 
@@ -201,7 +199,7 @@ impl VncApp {
         let mut app = Self {
             profile: Default::default(),
             persist_sessions: true,
-            sessions_writable: true,
+            session_load_error: None,
             address_input: String::new(),
             connection: None,
             texture: None,
@@ -223,6 +221,7 @@ impl VncApp {
             sf_username: String::new(),
             sf_password: String::new(),
             sf_editing: None,
+            sf_edit_invalidated: false,
             sf_baseline: None,
             keyboard: RemoteKeyboard::default(),
             last_mouse_pos: (0, 0),
@@ -307,42 +306,23 @@ impl VncApp {
         }));
     }
 
-    /// Open a saved session in its own OS window by launching a new process.
-    /// Passing the session key (not the password) keeps credentials off the
-    /// command line — the child loads the password from the saved sessions file.
-    /// Launch a new instance (window) of this app with the given args.
-    fn spawn_window(args: &[&str]) {
-        sessions::prepare_inherited_snapshot(args);
-        if let Ok(exe) = std::env::current_exe() {
-            let mut cmd = std::process::Command::new(exe);
-            cmd.args(args);
-            // Don't spawn an extra console window for the child on Windows.
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-            let _ = cmd.spawn();
+    /// Open a new OS window without exposing the saved password in argv.
+    fn spawn_window(launch: sessions::WindowLaunch) -> Result<(), String> {
+        let exe = std::env::current_exe()
+            .map_err(|error| format!("Could not find the executable for a new window: {error}"))?;
+        let mut cmd = std::process::Command::new(exe);
+        // Don't spawn an extra console window for the child on Windows.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        // The child inherited its own copy, or spawn failed. Either way the
-        // parent's pipe end must close so the password is not left open.
-        sessions::close_inherited_snapshot(args);
+        launch.spawn(&mut cmd)
     }
 
-    /// Open a saved session in its own window. Passing the session key (not the
-    /// password) keeps credentials off the command line — the child loads the
-    /// password from the saved sessions file. A shared ID is not sent, and an
-    /// ambiguous name or account does not launch.
     fn open_session_window(sessions: &[Session], session: &Session) -> Result<(), String> {
-        let Some(args) = sessions::session_window_args(sessions, session) else {
-            return Err(
-                "More than one saved session has this name. Give each one a distinct name.".into(),
-            );
-        };
-        let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
-        Self::spawn_window(&borrowed);
-        Ok(())
+        Self::spawn_window(sessions::session_window_args(sessions, session)?)
     }
 
     fn connect_saved_session(&mut self, index: usize) {
@@ -359,12 +339,8 @@ impl VncApp {
             };
             let args = sessions::launch_args_for_saved_row(&self.sessions, &fresh, &stale);
             self.reload_sessions_from(Ok(fresh));
-            match args {
-                Ok(args) => {
-                    let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
-                    Self::spawn_window(&borrowed);
-                }
-                Err(message) => self.status_msg = format!("Error: {message}"),
+            if let Err(message) = args.and_then(Self::spawn_window) {
+                self.status_msg = format!("Error: {message}");
             }
             return;
         }
@@ -376,7 +352,15 @@ impl VncApp {
     /// Open an ad-hoc host:port connection in its own window. The child loads a
     /// saved password for that host:port if one exists, else prompts.
     fn open_host_window(host: &str, port: u16) {
-        Self::spawn_window(&["--host", host, "--port", &port.to_string()]);
+        let launch = sessions::WindowLaunch::plain(vec![
+            "--host".into(),
+            host.into(),
+            "--port".into(),
+            port.to_string(),
+        ]);
+        if let Err(error) = Self::spawn_window(launch) {
+            tracing::warn!("{error}");
+        }
     }
 
     /// Tear down the SFTP side-channel, if any.
@@ -945,6 +929,23 @@ impl VncApp {
         });
     }
 
+    fn render_session_load_warning(&mut self, ui: &mut egui::Ui) {
+        let Some(error) = &self.session_load_error else {
+            return;
+        };
+        let action = ui.horizontal_wrapped(|ui| {
+            let reload = ui.button("Reload sessions").clicked();
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Saved sessions: {error}"),
+            );
+            reload
+        });
+        if action.inner {
+            self.reload_saved_sessions();
+        }
+    }
+
     // ── Authentication dialog (only missing fields requested by the server) ──
 
     fn render_password_dialog(&mut self, ctx: &egui::Context) {
@@ -1039,16 +1040,19 @@ impl VncApp {
         }
     }
 
+    fn sessions_writable(&self) -> bool {
+        self.session_load_error.is_none()
+    }
+
     fn reload_sessions_from(&mut self, loaded: Result<Vec<Session>, String>) -> bool {
         match loaded {
             Ok(fresh) => {
                 self.replace_sessions(fresh);
-                self.sessions_writable = true;
+                self.session_load_error = None;
                 true
             }
             Err(error) => {
-                self.sessions_writable = false;
-                self.status_msg = format!("Error: {error}");
+                self.session_load_error = Some(error);
                 false
             }
         }
@@ -1059,6 +1063,9 @@ impl VncApp {
         let editing = Self::remap_session_index(&self.sessions, self.sf_editing, &sessions);
         self.sessions = sessions;
         self.session_selected = selected;
+        if self.sf_editing.is_some() && editing.is_none() {
+            self.sf_edit_invalidated = true;
+        }
         self.sf_editing = editing;
         if editing.is_none() {
             self.sf_baseline = None;
@@ -1156,18 +1163,13 @@ impl VncApp {
 
                 ui.horizontal(|ui| {
                     if ui.button("+ New").clicked() {
-                        self.session_selected = None;
-                        self.sf_name.clear();
-                        self.sf_host.clear();
-                        self.sf_port = "5900".to_string();
-                        self.sf_username.clear();
-                        self.sf_password.clear();
-                        self.sf_editing = None;
-                        self.sf_baseline = None;
+                        self.reset_session_form();
                     }
                 });
 
-                ui.label(if self.sf_editing.is_some() {
+                ui.label(if self.sf_edit_invalidated {
+                    "This saved session changed. Select a session again or choose + New."
+                } else if self.sf_editing.is_some() {
                     "Edit session"
                 } else {
                     "New session"
@@ -1195,7 +1197,7 @@ impl VncApp {
                     });
 
                 ui.horizontal(|ui| {
-                    let can = !self.sf_host.is_empty();
+                    let can = !self.sf_host.is_empty() && !self.sf_edit_invalidated;
                     if ui.button("Reload").clicked() {
                         reload = true;
                     }
@@ -1248,6 +1250,7 @@ impl VncApp {
                 self.sf_username = s.username.clone().unwrap_or_default();
                 self.sf_password = s.password.clone();
                 self.sf_editing = Some(i);
+                self.sf_edit_invalidated = false;
                 self.sf_baseline = Some(s.clone());
             }
         }
@@ -1259,6 +1262,18 @@ impl VncApp {
         if let Some(i) = connect_idx {
             self.connect_saved_session(i);
         }
+    }
+
+    fn reset_session_form(&mut self) {
+        self.session_selected = None;
+        self.sf_name.clear();
+        self.sf_host.clear();
+        self.sf_port = "5900".to_string();
+        self.sf_username.clear();
+        self.sf_password.clear();
+        self.sf_editing = None;
+        self.sf_edit_invalidated = false;
+        self.sf_baseline = None;
     }
 
     fn session_index_after_removal(index: Option<usize>, removed: usize) -> Option<usize> {
@@ -1284,7 +1299,7 @@ impl VncApp {
         index: usize,
         write: impl FnOnce(&[Session]) -> Result<(), String>,
     ) -> bool {
-        if !self.sessions_writable {
+        if !self.sessions_writable() {
             self.block_session_write();
             return false;
         }
@@ -1314,7 +1329,17 @@ impl VncApp {
     }
 
     fn store_ssh_user(&mut self, user: String) -> bool {
-        if !self.sessions_writable {
+        self.store_ssh_user_with(user, |sessions| {
+            sessions::save(sessions).map_err(|error| error.to_string())
+        })
+    }
+
+    fn store_ssh_user_with(
+        &mut self,
+        user: String,
+        write: impl FnOnce(&[Session]) -> Result<(), String>,
+    ) -> bool {
+        if !self.sessions_writable() {
             self.block_session_write();
             return false;
         }
@@ -1329,12 +1354,22 @@ impl VncApp {
         if self.sessions[index].ssh_user == user {
             return true;
         }
-        self.sessions[index].ssh_user = user;
-        self.write_sessions()
+        let mut staged = self.sessions.clone();
+        staged[index].ssh_user = user;
+        match write(&staged) {
+            Ok(()) => {
+                self.sessions = staged;
+                true
+            }
+            Err(error) => {
+                self.status_msg = format!("Error: {error}");
+                false
+            }
+        }
     }
 
     fn write_sessions(&mut self) -> bool {
-        if !self.sessions_writable {
+        if !self.sessions_writable() {
             self.block_session_write();
             return false;
         }
@@ -1396,11 +1431,18 @@ impl VncApp {
     }
 
     fn save_sessions_with(&mut self, write: impl FnOnce(&[Session]) -> Result<(), String>) -> bool {
-        let reload = if self.persist_sessions {
-            Some(sessions::load().map_err(|error| error.to_string()))
-        } else {
-            None
-        };
+        self.save_with_reader(
+            || sessions::load().map_err(|error| error.to_string()),
+            write,
+        )
+    }
+
+    fn save_with_reader(
+        &mut self,
+        read: impl FnOnce() -> Result<Vec<Session>, String>,
+        write: impl FnOnce(&[Session]) -> Result<(), String>,
+    ) -> bool {
+        let reload = (self.persist_sessions && self.sessions_writable()).then(read);
         self.save_with_reload(reload, write)
     }
 
@@ -1409,18 +1451,12 @@ impl VncApp {
         reload: Option<Result<Vec<Session>, String>>,
         write: impl FnOnce(&[Session]) -> Result<(), String>,
     ) -> bool {
-        if !self.sessions_writable {
+        if !self.sessions_writable() {
             self.block_session_write();
             return false;
         }
         if let Some(loaded) = reload {
-            let editing = self.sf_editing;
             if !self.reload_sessions_from(loaded) {
-                return false;
-            }
-            if editing.is_some() && self.sf_editing.is_none() {
-                self.status_msg =
-                    "Error: That saved session changed. Select it again before saving.".to_string();
                 return false;
             }
         }
@@ -1448,6 +1484,11 @@ impl VncApp {
     }
 
     fn stage_session_form(&mut self) -> Option<StagedSessions> {
+        if self.sf_edit_invalidated {
+            self.status_msg =
+                "Error: That saved session changed. Select it again before saving.".to_string();
+            return None;
+        }
         let form = Session {
             id: String::new(),
             name: self.sf_name.trim().to_string(),
@@ -1534,9 +1575,6 @@ impl VncApp {
             if self.sessions.is_empty() {
                 ui.label("Enter a host above and press Connect. Connections are saved here automatically.");
                 ui.add_space(16.0);
-                if !self.sessions_writable && ui.button("Reload sessions").clicked() {
-                    self.reload_saved_sessions();
-                }
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(format!(
@@ -1792,6 +1830,7 @@ impl eframe::App for VncApp {
             .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(6.0))
             .show(ctx, |ui| {
                 self.render_toolbar(ui, ctx);
+                self.render_session_load_warning(ui);
             });
 
         // Status bar — truncates instead of overflowing

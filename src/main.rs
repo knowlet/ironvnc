@@ -70,6 +70,7 @@ struct Args {
         long,
         hide = true,
         conflicts_with = "session",
+        allow_hyphen_values = true,
         requires_all = ["session_name", "session_host", "session_port"]
     )]
     session_id: Option<String>,
@@ -99,13 +100,12 @@ struct Args {
     expect_empty_id: bool,
 
     /// The parent row's ID. A name launch must still find this ID.
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, allow_hyphen_values = true)]
     expect_id: Option<String>,
 
-    /// Inherited pipe holding the row a shared-ID launch must still match.
-    /// This is a file descriptor, not a path.
-    #[arg(long = "session-snapshot-fd", hide = true)]
-    session_snapshot: Option<String>,
+    /// The parent supplied a bounded snapshot through this child's stdin.
+    #[arg(long = "session-snapshot-stdin", hide = true, requires = "expect_id")]
+    session_snapshot: bool,
 }
 
 fn launch_account(args: &Args) -> Result<sessions::LaunchAccount> {
@@ -149,7 +149,7 @@ fn saved_launch(args: &Args) -> Result<Option<sessions::SavedLaunch>> {
         no_writeback: args.no_session_writeback,
         expect_empty_id: args.expect_empty_id,
         expect_id: args.expect_id.clone(),
-        snapshot: args.session_snapshot.clone(),
+        snapshot: None,
     }))
 }
 
@@ -226,11 +226,30 @@ struct GuiStart {
 }
 
 fn gui_start(args: &Args) -> Result<GuiStart> {
-    gui_start_from(args, sessions::load())
+    let snapshot = if args.session_snapshot {
+        anyhow::ensure!(
+            args.session.is_some() || args.session_id.is_some(),
+            "No saved session was selected"
+        );
+        use std::io::IsTerminal;
+        let stdin = std::io::stdin();
+        anyhow::ensure!(!stdin.is_terminal(), "Saved session snapshot is missing");
+        Some(sessions::read_launch_snapshot(stdin.lock())?)
+    } else {
+        None
+    };
+    gui_start_from(args, sessions::load(), snapshot)
 }
 
-fn gui_start_from(args: &Args, loaded: Result<Vec<sessions::Session>>) -> Result<GuiStart> {
-    let launched = saved_launch(args)?;
+fn gui_start_from(
+    args: &Args,
+    loaded: Result<Vec<sessions::Session>>,
+    snapshot: Option<sessions::LaunchSnapshot>,
+) -> Result<GuiStart> {
+    let mut launched = saved_launch(args)?;
+    if let Some(plan) = &mut launched {
+        plan.snapshot = snapshot;
+    }
     if launched.is_some() {
         let saved_sessions = loaded?;
         let initial = initial_connection(args, &saved_sessions, launched)?;
@@ -576,11 +595,13 @@ mod cli_tests {
         second.password = "other secret".into();
         let argv = sessions::session_window_args(&[first.clone(), second], &first).unwrap();
         let mut cli = vec!["ironvnc".to_string()];
-        cli.extend(argv);
+        let snapshot = argv.testing_snapshot();
+        cli.extend(argv.args);
         let args = Args::try_parse_from(&cli).unwrap();
         assert!(args.no_session_writeback);
         assert_eq!(args.session_name.as_deref(), Some("A"));
-        let launch = saved_launch(&args).unwrap().unwrap();
+        let mut launch = saved_launch(&args).unwrap().unwrap();
+        launch.snapshot = snapshot;
         assert!(launch.no_writeback);
         assert_eq!(launch.expect_id.as_deref(), Some("shared-id"));
         let mut recreated = first;
@@ -591,6 +612,37 @@ mod cli_tests {
         assert!(sessions::open_saved_launch(&loaded, &launch).is_err());
         assert_eq!(loaded[0].password, "replacement secret");
         assert_ne!(loaded[0].id, "shared-id");
+    }
+
+    #[test]
+    fn private_snapshot_marker_accepts_hyphen_ids_without_a_descriptor() {
+        let parsed = Args::try_parse_from([
+            "ironvnc",
+            "--session-id",
+            "-shared",
+            "--expect-id",
+            "-shared",
+            "--session-name",
+            "A",
+            "--session-host",
+            "fixture.invalid",
+            "--session-port",
+            "5900",
+            "--session-snapshot-stdin",
+        ])
+        .unwrap();
+        let plan = saved_launch(&parsed).unwrap().unwrap();
+        assert_eq!(plan.id.as_deref(), Some("-shared"));
+        assert_eq!(plan.expect_id.as_deref(), Some("-shared"));
+        assert!(parsed.session_snapshot);
+        assert!(Args::try_parse_from([
+            "ironvnc",
+            "--session",
+            "A",
+            "--session-snapshot-fd",
+            "2147483647"
+        ])
+        .is_err());
     }
 
     #[test]
@@ -606,7 +658,7 @@ mod cli_tests {
         };
         let argv = sessions::session_window_args(std::slice::from_ref(&legacy), &legacy).unwrap();
         let mut cli = vec!["ironvnc".to_string()];
-        cli.extend(argv);
+        cli.extend(argv.args);
         let args = Args::try_parse_from(&cli).unwrap();
         assert!(args.expect_empty_id);
         let launch = saved_launch(&args).unwrap().unwrap();
@@ -653,15 +705,20 @@ mod cli_tests {
     fn ordinary_startup_keeps_an_unreadable_session_file_in_the_gui() {
         let unreadable = Err(anyhow::anyhow!("sessions file is unreadable"));
         let plain = Args::try_parse_from(["ironvnc"]).unwrap();
-        let start = gui_start_from(&plain, unreadable).unwrap_or_else(|error| panic!("{error}"));
+        let start =
+            gui_start_from(&plain, unreadable, None).unwrap_or_else(|error| panic!("{error}"));
         let error = start.sessions.unwrap_err();
         assert!(error.contains("unreadable"));
         assert!(start.initial.is_none());
 
         let host = Args::try_parse_from(["ironvnc", "--host", "desktop.example", "--port", "5901"])
             .unwrap();
-        let start = gui_start_from(&host, Err(anyhow::anyhow!("sessions file is unreadable")))
-            .unwrap_or_else(|error| panic!("{error}"));
+        let start = gui_start_from(
+            &host,
+            Err(anyhow::anyhow!("sessions file is unreadable")),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         let Err(error) = start.sessions else {
             panic!("ordinary startup returned a session list");
         };
@@ -674,7 +731,11 @@ mod cli_tests {
         assert!(initial.password.is_none());
 
         let saved = Args::try_parse_from(["ironvnc", "--session", "A"]).unwrap();
-        match gui_start_from(&saved, Err(anyhow::anyhow!("sessions file is unreadable"))) {
+        match gui_start_from(
+            &saved,
+            Err(anyhow::anyhow!("sessions file is unreadable")),
+            None,
+        ) {
             Err(error) => assert!(error.to_string().contains("unreadable")),
             Ok(_) => panic!("a saved-session launch continued without a session file"),
         }
