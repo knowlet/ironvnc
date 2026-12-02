@@ -88,6 +88,7 @@ pub fn run_cpu_profile(
     updates: usize,
     refresh_ms: u64,
     verify_pixels: bool,
+    quality: QualityMode,
 ) -> anyhow::Result<()> {
     let ip: std::net::IpAddr = host
         .parse()
@@ -115,6 +116,7 @@ pub fn run_cpu_profile(
         username: None,
         password: None,
         source_session: None,
+        quality,
     });
     let started = Instant::now();
     let deadline =
@@ -171,10 +173,22 @@ mod tests {
     use super::*;
     #[test]
     fn diagnostic_rejects_remote_hosts_and_invalid_limits_before_connecting() {
-        assert!(run_cpu_profile("192.0.2.1".into(), 5900, 1, 16, false).is_err());
-        assert!(run_cpu_profile("localhost".into(), 5900, 1, 16, false).is_err());
-        assert!(run_cpu_profile("127.0.0.1".into(), 5900, MAX_SAMPLES + 1, 16, false).is_err());
-        assert!(run_cpu_profile("127.0.0.1".into(), 5900, 1, 0, false).is_err());
+        assert!(
+            run_cpu_profile("192.0.2.1".into(), 5900, 1, 16, false, QualityMode::Auto).is_err()
+        );
+        assert!(
+            run_cpu_profile("localhost".into(), 5900, 1, 16, false, QualityMode::Auto).is_err()
+        );
+        assert!(run_cpu_profile(
+            "127.0.0.1".into(),
+            5900,
+            MAX_SAMPLES + 1,
+            16,
+            false,
+            QualityMode::Auto
+        )
+        .is_err());
+        assert!(run_cpu_profile("127.0.0.1".into(), 5900, 1, 0, false, QualityMode::Auto).is_err());
     }
 }
 

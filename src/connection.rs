@@ -1,3 +1,4 @@
+use crate::protocol::bandwidth::{QualityMode, QualitySettings};
 use crate::protocol::client::VncClient;
 use crate::protocol::text_input::TypedText;
 use crate::sessions::SessionIdentity;
@@ -14,6 +15,7 @@ pub struct ConnectionParams {
     pub password: Option<String>,
     /// The saved session selected by the user, independent of its endpoint.
     pub source_session: Option<SessionIdentity>,
+    pub quality: QualityMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +33,16 @@ pub struct FbRect {
     pub rgba: Vec<u8>,
 }
 
+/// One completed update, measured after security/transport buffering. These are
+/// RFB bytes and payload/decode time, not link capacity or displayed frame time.
+#[derive(Clone, Copy, Debug)]
+pub struct BandwidthStats {
+    pub requested: QualitySettings,
+    pub encoding: &'static str,
+    pub update_bytes: u64,
+    pub update_elapsed: std::time::Duration,
+}
+
 /// Messages sent from the VNC background thread to the UI thread.
 pub enum VncEvent {
     DesktopSize(u32, u32),
@@ -39,6 +51,8 @@ pub enum VncEvent {
     FramebufferRects(Vec<FbRect>),
     /// Optional timing metadata preceding this update's pixel snapshots.
     ProfileUpdate(crate::profiling::UpdateProfile),
+    /// Metadata shares the same two-update credit bound as pixel events.
+    Bandwidth(BandwidthStats),
     /// FIFO completion fence. Keep the non-cloneable credit until all preceding
     /// events in this update have been applied, not merely dequeued.
     UpdateComplete(tokio::sync::OwnedSemaphorePermit),
@@ -64,6 +78,8 @@ pub enum VncEvent {
 
 /// Commands sent from the UI thread to the VNC background thread.
 pub enum VncCommand {
+    /// Applied at the next complete-update boundary, without resetting codecs.
+    SetQuality(QualityMode),
     KeyEvent {
         down: bool,
         keysym: u32,
@@ -171,6 +187,12 @@ impl VncConnection {
         let _ = self
             .cmd_tx
             .send(VncCommand::ProvideCredentials(credentials));
+    }
+
+    pub fn set_quality(&self, mode: QualityMode) -> Result<(), String> {
+        self.cmd_tx
+            .send(VncCommand::SetQuality(mode))
+            .map_err(|_| "VNC connection is no longer available".to_string())
     }
 
     pub fn disconnect(&self) {

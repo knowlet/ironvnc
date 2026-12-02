@@ -79,6 +79,8 @@ pub struct TimedStream<S> {
     active: bool,
     pending_since: Option<Instant>,
     read_time: Duration,
+    counting: bool,
+    read_bytes: u64,
 }
 impl<S> TimedStream<S> {
     pub fn new(inner: S) -> Self {
@@ -87,17 +89,27 @@ impl<S> TimedStream<S> {
             active: false,
             pending_since: None,
             read_time: Duration::ZERO,
+            counting: false,
+            read_bytes: 0,
         }
     }
     pub fn begin_update(&mut self, enabled: bool) {
         self.active = enabled;
         self.pending_since = None;
         self.read_time = Duration::ZERO;
+        self.counting = true;
+        self.read_bytes = 0;
     }
     pub fn finish_update(&mut self) -> Duration {
         self.active = false;
         self.pending_since = None;
+        self.counting = false;
         self.read_time
+    }
+
+    /// Bytes consumed by this update, independent of opt-in per-read clocks.
+    pub fn update_bytes(&self) -> u64 {
+        self.read_bytes
     }
 }
 impl<S: AsyncRead + Unpin> AsyncRead for TimedStream<S> {
@@ -106,14 +118,21 @@ impl<S: AsyncRead + Unpin> AsyncRead for TimedStream<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        if !self.active {
-            return Pin::new(&mut self.inner).poll_read(cx, buf);
-        }
-        let start = self.pending_since.take().unwrap_or_else(Instant::now);
+        let before = buf.filled().len();
+        let start = self
+            .active
+            .then(|| self.pending_since.take().unwrap_or_else(Instant::now));
         let result = Pin::new(&mut self.inner).poll_read(cx, buf);
-        match result {
-            Poll::Pending => self.pending_since = Some(start),
-            Poll::Ready(_) => self.read_time += start.elapsed(),
+        if self.counting {
+            self.read_bytes = self
+                .read_bytes
+                .saturating_add((buf.filled().len() - before) as u64);
+        }
+        if let Some(start) = start {
+            match result {
+                Poll::Pending => self.pending_since = Some(start),
+                Poll::Ready(_) => self.read_time += start.elapsed(),
+            }
         }
         result
     }
@@ -184,6 +203,36 @@ mod tests {
         stream.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"abcd");
         assert_eq!(stream.finish_update(), Duration::ZERO);
+        assert_eq!(stream.update_bytes(), 4);
+        stream.begin_update(false);
+        assert_eq!(stream.update_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn update_byte_count_excludes_idle_reads_and_counts_fragmented_payload_once() {
+        let (reader, mut writer) = tokio::io::duplex(2);
+        let consumer = async {
+            let mut stream = TimedStream::new(reader);
+            assert_eq!(stream.read_u8().await.unwrap(), 0);
+            assert_eq!(stream.update_bytes(), 0);
+            stream.begin_update(false);
+            let mut payload = [0; 6];
+            stream.read_exact(&mut payload).await.unwrap();
+            assert_eq!(&payload, b"abcdef");
+            assert_eq!(stream.finish_update(), Duration::ZERO);
+            assert_eq!(stream.update_bytes(), 6);
+            assert_eq!(stream.read_u8().await.unwrap(), 2);
+            assert_eq!(stream.update_bytes(), 6);
+            stream.begin_update(true);
+            assert!(stream.read_u8().await.is_err());
+            stream.finish_update();
+            assert_eq!(stream.update_bytes(), 0);
+        };
+        let producer = async {
+            writer.write_all(b"\0abcdef\x02").await.unwrap();
+            writer.shutdown().await.unwrap();
+        };
+        tokio::join!(consumer, producer);
     }
 
     #[tokio::test]

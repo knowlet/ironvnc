@@ -67,6 +67,8 @@ pub mod encoding {
     pub const CURSOR: i32 = -239;
     pub const DESKTOP_SIZE: i32 = -223;
     pub const EXTENDED_CLIPBOARD: i32 = 0xc0a1_e5ceu32 as i32;
+    pub const QUALITY_LEVEL_0: i32 = -32;
+    pub const COMPRESS_LEVEL_0: i32 = -256;
 }
 
 /// Client → Server message type bytes.

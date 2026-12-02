@@ -98,6 +98,7 @@ impl Clipboard {
                 payload.len() == count * 4,
                 "Invalid clipboard capability sizes"
             );
+            let first_capabilities = self.server_caps & CAPS == 0;
             self.server_caps = flags;
             self.server_text_limit = if flags & TEXT != 0 {
                 u32::from_be_bytes(payload[..4].try_into().unwrap())
@@ -107,7 +108,14 @@ impl Clipboard {
             // Advertise only UTF-8 text. A zero unsolicited limit requests
             // notify/request delivery; all inbound allocations remain bounded.
             send_extended(stream, SUPPORTED, &0u32.to_be_bytes()).await?;
-            if self.local_text.is_some() && flags & (TEXT | NOTIFY) == TEXT | NOTIFY {
+            // Every SetEncodings requires another server CAPS response. A
+            // quality change must not re-offer old local text over a newer
+            // remote clipboard. Only complete a pre-negotiation local offer
+            // here; explicit local changes and PEEK still announce normally.
+            if first_capabilities
+                && self.local_text.is_some()
+                && flags & (TEXT | NOTIFY) == TEXT | NOTIFY
+            {
                 send_extended(stream, TEXT | NOTIFY, &[]).await?;
             }
             return Ok(None);
@@ -335,6 +343,106 @@ mod tests {
         write_extended_body(&mut server, PEEK, &[]).await;
         assert!(clipboard.receive(&mut client).await.unwrap().is_none());
         assert_eq!(read_extended(&mut server).await, (TEXT | NOTIFY, vec![]));
+    }
+
+    /// A valid next client message makes unexpected clipboard output observable
+    /// without a sleep or a timeout-based assertion that no bytes were sent.
+    async fn assert_no_extra_output(
+        client: &mut tokio::io::DuplexStream,
+        server: &mut tokio::io::DuplexStream,
+    ) {
+        let sentinel = [4, 1, 0, 0, 0, 0, 0, b'a']; // KeyEvent
+        client.write_all(&sentinel).await.unwrap();
+        let mut next = [0; 8];
+        server.read_exact(&mut next).await.unwrap();
+        assert_eq!(
+            next, sentinel,
+            "unexpected clipboard message before sentinel"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_capabilities_announce_a_pre_negotiation_offer_only_once() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let mut clipboard = Clipboard::default();
+        clipboard
+            .send_local(&mut client, "pending".into())
+            .await
+            .unwrap();
+        let mut basic = [0; 15];
+        server.read_exact(&mut basic).await.unwrap();
+        assert_eq!(&basic, b"\x06\0\0\0\0\0\0\x07pending");
+
+        write_extended_body(&mut server, SUPPORTED, &0u32.to_be_bytes()).await;
+        assert!(clipboard.receive(&mut client).await.unwrap().is_none());
+        assert_eq!(read_extended(&mut server).await, (SUPPORTED, vec![0; 4]));
+        assert_eq!(read_extended(&mut server).await, (TEXT | NOTIFY, vec![]));
+        assert_no_extra_output(&mut client, &mut server).await;
+
+        write_extended_body(&mut server, SUPPORTED, &0u32.to_be_bytes()).await;
+        assert!(clipboard.receive(&mut client).await.unwrap().is_none());
+        assert_eq!(read_extended(&mut server).await, (SUPPORTED, vec![0; 4]));
+        assert_no_extra_output(&mut client, &mut server).await;
+    }
+
+    #[tokio::test]
+    async fn repeated_or_changed_capabilities_do_not_reannounce_old_local_text() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let mut clipboard = Clipboard::default();
+        write_extended_body(&mut server, SUPPORTED, &0u32.to_be_bytes()).await;
+        clipboard.receive(&mut client).await.unwrap();
+        assert_eq!(read_extended(&mut server).await, (SUPPORTED, vec![0; 4]));
+        clipboard
+            .send_local(&mut client, "old local".into())
+            .await
+            .unwrap();
+        assert_eq!(read_extended(&mut server).await, (TEXT | NOTIFY, vec![]));
+
+        let remote = b"new remote\0";
+        let mut provided = (remote.len() as u32).to_be_bytes().to_vec();
+        provided.extend_from_slice(remote);
+        write_extended_body(&mut server, TEXT | PROVIDE, &compress(&provided)).await;
+        assert_eq!(
+            clipboard.receive(&mut client).await.unwrap().as_deref(),
+            Some("new remote")
+        );
+
+        // A server can also change its capabilities or size limits when the
+        // encoding preferences change; that still isn't a local text change.
+        for (flags, limit) in [(SUPPORTED, 0u32), (SUPPORTED & !REQUEST, 128)] {
+            write_extended_body(&mut server, flags, &limit.to_be_bytes()).await;
+            assert!(clipboard.receive(&mut client).await.unwrap().is_none());
+            assert_eq!(read_extended(&mut server).await, (SUPPORTED, vec![0; 4]));
+            assert_no_extra_output(&mut client, &mut server).await;
+        }
+
+        // Explicit queries and new user offers retain the usual announcements.
+        write_extended_body(&mut server, PEEK, &[]).await;
+        assert!(clipboard.receive(&mut client).await.unwrap().is_none());
+        assert_eq!(read_extended(&mut server).await, (TEXT | NOTIFY, vec![]));
+        clipboard
+            .send_local(&mut client, "new local".into())
+            .await
+            .unwrap();
+        assert_eq!(read_extended(&mut server).await, (TEXT | NOTIFY, vec![]));
+
+        // The latest capabilities really take effect: removing NOTIFY permits
+        // direct PROVIDE within the new size limit, with no unsolicited replay.
+        write_extended_body(&mut server, TEXT | CAPS | PROVIDE, &128u32.to_be_bytes()).await;
+        assert!(clipboard.receive(&mut client).await.unwrap().is_none());
+        assert_eq!(read_extended(&mut server).await, (SUPPORTED, vec![0; 4]));
+        assert_no_extra_output(&mut client, &mut server).await;
+        clipboard
+            .send_local(&mut client, "direct".into())
+            .await
+            .unwrap();
+        let (flags, provided) = read_extended(&mut server).await;
+        assert_eq!(flags, TEXT | PROVIDE);
+        assert_eq!(
+            decode_provide(flags, &provided).unwrap().as_deref(),
+            Some("direct")
+        );
+        assert_no_extra_output(&mut client, &mut server).await;
     }
 
     #[tokio::test]

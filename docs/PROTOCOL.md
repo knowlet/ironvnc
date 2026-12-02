@@ -17,6 +17,34 @@ Tight, ZRLE, and RSA-AES come from the community
 which [TigerVNC](https://tigervnc.org/) identifies as its protocol reference.
 This extension reference is not an IETF standard.
 
+## Adaptive encoding preferences
+
+The 2026-12-02 bandwidth change keeps the same pixel format and advertises
+CopyRect, Tight, ZRLE, Hextile, and Raw in that preference order, followed by
+DesktopSize, Extended Clipboard, compression level 2, and an optional coarse
+JPEG quality level. The full list replaces the previous one on every change.
+Auto starts at JPEG 6 and selects among 2/6/8; Lossless omits the JPEG hint.
+The extension values and Tight's JPEG permission requirement are specified in
+the [pinned community specification](https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst).
+The peer chooses the actual encoding and may ignore preferences.
+
+Live changes occur between complete server messages, preserving both the four
+Tight zlib streams and the connection's ZRLE stream. Automatic changes keep
+incremental requests. Explicit entry into Lossless also requests one full
+refresh, upgrading any idle outstanding request without allocating another
+credit. [RFC 6143 section 7.5.3](https://www.rfc-editor.org/rfc/rfc6143.html#section-7.5.3)
+allows one update to satisfy several requests; additional responses still use
+the existing unsolicited-update credit path. A response already in flight may
+have been encoded with previous settings. Quality metadata is consequently
+labelled as a request, never an acknowledgement of JPEG fidelity.
+
+The Extended Clipboard extension requires server CAPS after each SetEncodings.
+Repeated CAPS updates the peer capabilities and gets a reply, but does not
+re-announce old local text. Explicit local offers and PEEK retain their normal
+behavior. See [adaptive quality details and validation](research/adaptive-bandwidth.md).
+
+## Clipboard and authentication references
+
 Per [RFC 6143 section 7.5.6](https://www.rfc-editor.org/rfc/rfc6143#section-7.5.6),
 ClientCutText announces local clipboard contents; it does not execute a paste.
 The explicit **Paste text →VNC** action instead sends paired standard KeyEvent

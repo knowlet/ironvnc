@@ -1,4 +1,5 @@
-use crate::connection::{ConnectionParams, Credentials, VncConnection, VncEvent};
+use crate::connection::{BandwidthStats, ConnectionParams, Credentials, VncConnection, VncEvent};
+use crate::protocol::bandwidth::QualityMode;
 use crate::protocol::text_input::{char_to_keysym, TypedText};
 use crate::sessions::{self, Session, SessionIdentity};
 use crate::transfer::{RemoteEntry, TransferEvent, TransferParams, TransferSession};
@@ -20,6 +21,8 @@ pub struct VncApp {
     fb_height: u32,
     desktop_name: String,
     status_msg: String,
+    quality_mode: QualityMode,
+    bandwidth_stats: Option<BandwidthStats>,
 
     // Password dialog — only shown when server explicitly requests auth
     show_password_dialog: bool,
@@ -67,8 +70,16 @@ pub struct VncApp {
 }
 
 impl VncApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>, initial: Option<ConnectionParams>) -> Self {
-        Self::from_initial(initial)
+    pub fn new(
+        _cc: &eframe::CreationContext<'_>,
+        initial: Option<ConnectionParams>,
+        quality: QualityMode,
+    ) -> Self {
+        let mut app = Self::from_initial(initial);
+        if app.connection.is_none() {
+            app.quality_mode = quality;
+        }
+        app
     }
 
     fn from_initial(initial: Option<ConnectionParams>) -> Self {
@@ -86,6 +97,8 @@ impl VncApp {
             fb_height: 0,
             desktop_name: String::new(),
             status_msg: "Not connected".to_string(),
+            quality_mode: QualityMode::Auto,
+            bandwidth_stats: None,
             show_password_dialog: false,
             pending_username: String::new(),
             pending_password: String::new(),
@@ -154,7 +167,10 @@ impl VncApp {
             username,
             password,
             source_session,
+            quality,
         } = params;
+        self.quality_mode = quality;
+        self.bandwidth_stats = None;
         self.status_msg = format!("Connecting to {}:{}…", host, port);
         self.desktop_name = String::new();
         self.show_password_dialog = false;
@@ -180,6 +196,7 @@ impl VncApp {
             username,
             password,
             source_session,
+            quality,
         }));
     }
 
@@ -205,9 +222,10 @@ impl VncApp {
     /// Open a saved session in its own window. Passing the session key (not the
     /// password) keeps credentials off the command line — the child loads the
     /// password from the saved sessions file.
-    fn open_session_window(session: &Session) {
+    fn open_session_window(session: &Session, quality: QualityMode) {
+        let quality = quality.to_string();
         if !session.id.is_empty() {
-            Self::spawn_window(&["--session-id", &session.id]);
+            Self::spawn_window(&["--session-id", &session.id, "--quality", &quality]);
             return;
         }
         let key = if session.name.is_empty() {
@@ -215,13 +233,20 @@ impl VncApp {
         } else {
             &session.name
         };
-        Self::spawn_window(&["--session", key]);
+        Self::spawn_window(&["--session", key, "--quality", &quality]);
     }
 
     /// Open an ad-hoc host:port connection in its own window. The child loads a
     /// saved password for that host:port if one exists, else prompts.
-    fn open_host_window(host: &str, port: u16) {
-        Self::spawn_window(&["--host", host, "--port", &port.to_string()]);
+    fn open_host_window(host: &str, port: u16, quality: QualityMode) {
+        Self::spawn_window(&[
+            "--host",
+            host,
+            "--port",
+            &port.to_string(),
+            "--quality",
+            &quality.to_string(),
+        ]);
     }
 
     /// Tear down the SFTP side-channel, if any.
@@ -392,6 +417,7 @@ impl VncApp {
                     ctx.request_repaint();
                 }
                 VncEvent::ProfileUpdate(profile) => self.profile.start(profile),
+                VncEvent::Bandwidth(stats) => self.bandwidth_stats = Some(stats),
                 VncEvent::UpdateComplete(permit) => {
                     self.profile.finish();
                     drop(permit);
@@ -683,7 +709,7 @@ impl VncApp {
     // ── Toolbar ───────────────────────────────────────────────────────────────
 
     fn render_toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if self.connection.is_some() {
                 if ui.button("Disconnect").clicked() {
                     self.disconnect(ctx);
@@ -778,12 +804,34 @@ impl VncApp {
                     let (host, port) = Self::parse_address(&self.address_input);
                     // Open the connection in its own window (this window stays a
                     // launcher, so multiple sessions run side by side).
-                    Self::open_host_window(&host, port);
+                    Self::open_host_window(&host, port, self.quality_mode);
                     self.address_input.clear();
                 }
 
                 if ui.button("Sessions").clicked() {
                     self.show_sessions = !self.show_sessions;
+                }
+            }
+            let previous_quality = self.quality_mode;
+            // Authentication waits consume only credential commands. Select the
+            // initial mode before connecting or change it once ServerInit arrives.
+            ui.add_enabled_ui(self.connection.is_none() || self.texture.is_some(), |ui| {
+                egui::ComboBox::from_id_salt("quality")
+                    .selected_text(format!("Quality: {}", self.quality_mode.label()))
+                    .show_ui(ui, |ui| {
+                        for mode in QualityMode::ALL {
+                            ui.selectable_value(&mut self.quality_mode, mode, mode.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Auto adjusts JPEG quality on sustained slow or fast updates. Lossless requests a fresh full image. Servers may ignore quality hints.");
+            });
+            if previous_quality != self.quality_mode {
+                if let Some(connection) = &self.connection {
+                    if let Err(error) = connection.set_quality(self.quality_mode) {
+                        self.quality_mode = previous_quality;
+                        self.status_msg = format!("Error: {error}");
+                    }
                 }
             }
         });
@@ -1004,7 +1052,7 @@ impl VncApp {
         if let Some(i) = connect_idx {
             if let Some(s) = self.sessions.get(i).cloned() {
                 // Open each saved session in its own window.
-                Self::open_session_window(&s);
+                Self::open_session_window(&s, self.quality_mode);
             }
         }
     }
@@ -1117,7 +1165,7 @@ impl VncApp {
 
         if let Some(i) = connect_idx {
             if let Some(s) = self.sessions.get(i).cloned() {
-                Self::open_session_window(&s);
+                Self::open_session_window(&s, self.quality_mode);
             }
         }
     }
@@ -1320,6 +1368,14 @@ impl eframe::App for VncApp {
             .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(4.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if self.connection.is_some() {
+                        if let Some(stats) = self.bandwidth_stats {
+                            let quality = stats.requested.jpeg_quality.map_or_else(|| "lossless requested".to_string(), |q| format!("JPEG {q}/9 requested"));
+                            ui.small(format!("{} · {} · last {:.1} KiB / {:.0} ms", stats.encoding, quality, stats.update_bytes as f64 / 1024.0, stats.update_elapsed.as_secs_f64() * 1000.0))
+                                .on_hover_text("Last completed update: actual encoding, requested quality, RFB application bytes and receive/decode time. Excludes idle wait, UI work and transport overhead. JPEG hints affect only supporting servers; an in-flight reply may use earlier settings.");
+                            ui.separator();
+                        }
+                    }
                     let color = if self.status_msg.starts_with("Error") {
                         Color32::from_rgb(220, 80, 80)
                     } else if self.connection.is_some() {

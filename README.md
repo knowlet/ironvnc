@@ -9,6 +9,7 @@ public RFB encodings, RSA-AES and Apple ARD authentication, and an SFTP file bro
 
 - **Public protocol baseline:** RFB 3.3 / 3.7 / 3.8 with validated version negotiation and explicit true-colour pixel-format selection. The vendor-style `003.889` banner falls back to public RFB 3.8.
 - **Encodings:** Raw, CopyRect, Hextile, ZRLE, Tight (JPEG/Fill/Palette/Gradient), and DesktopSize. Cursor payloads can be consumed; the GUI uses its own pointer marker.
+- **Adaptive quality:** prefer CopyRect and Tight, enable JPEG on supporting servers, and adjust its quality after sustained slow updates or recovery. The toolbar offers Auto, High, Balanced, Low bandwidth, and Lossless, with the last update's encoding, bytes, and receive/decode time.
 - **Authentication:**
   - None
   - VNC Authentication (DES challenge/response)
@@ -82,6 +83,41 @@ selects account authentication; a password-only connection retains the legacy
 VNC choice. ARD credentials may each contain at most 63 UTF-8 bytes and must not
 contain embedded NULs; longer fields fail explicitly rather than being truncated.
 The existing `003.889` banner fallback continues to negotiate public RFB 3.8.
+
+### Bandwidth and image quality
+
+The default **Auto** mode starts at JPEG level 6 and adjusts between levels
+2, 6, and 8 when substantial Tight updates stay slow or recover. Quality drops
+after sustained slow updates and recovers more cautiously to avoid repeated
+switching. Idle screens, tiny updates, CopyRect-only updates, and servers using
+fallback encodings do not drive adaptation.
+
+```bash
+ironvnc --host 192.168.1.50 --quality auto
+ironvnc --host 192.168.1.50 --quality low       # prioritize smaller JPEG updates
+ironvnc --host 192.168.1.50 --quality high      # fixed JPEG level 8
+ironvnc --host 192.168.1.50 --quality balanced  # fixed JPEG level 6
+ironvnc --host 192.168.1.50 --quality lossless  # disable JPEG permission
+```
+
+Use the **Quality** selector to change modes while connected. Selecting
+**Lossless** requests a full refresh so old JPEG pixels can be replaced even on
+a static desktop. Automatic changes apply to future updates and do not force
+full-screen retransmission. The launcher passes its selected mode to new
+windows; quality is a per-window setting and is not stored in saved sessions.
+
+Auto/High/Balanced/Low allow **lossy JPEG** on supporting Tight servers.
+Choose Lossless when exact pixel reproduction matters. A server may use its
+lossless Tight filters for text even with JPEG allowed, or ignore the hints and
+send ZRLE, Hextile, or Raw. Quality levels are server preferences, not fixed
+bitrates or resolution settings. The status bar shows the actual encoding and
+the requested JPEG level separately. Its bytes and duration describe the last
+completed RFB update after transport buffering/decryption; they exclude idle
+wait and GUI/GPU presentation.
+
+See [the design, benchmark, and verification record](docs/research/adaptive-bandwidth.md)
+for the sampling rules and measured limits. Performance depends on screen
+content, server encoding choices, CPU, and network conditions.
 
 ### Pasting text
 

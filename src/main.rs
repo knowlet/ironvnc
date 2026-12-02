@@ -14,6 +14,7 @@ mod transfer;
 
 use anyhow::Result;
 use clap::Parser;
+use protocol::bandwidth::QualityMode;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -36,6 +37,10 @@ struct Args {
     /// VNC username (for servers requesting username/password authentication).
     #[arg(short = 'U', long)]
     username: Option<String>,
+
+    /// Image quality: auto, high, balanced, low, or lossless.
+    #[arg(long, default_value_t = QualityMode::Auto)]
+    quality: QualityMode,
 
     /// Headless test mode: connect, wait for the first framebuffer, report, exit.
     #[arg(long, default_value_t = false)]
@@ -89,6 +94,7 @@ fn main() -> Result<()> {
             args.profile_updates,
             args.profile_refresh_ms,
             args.profile_verify_pixels,
+            args.quality,
         );
     }
 
@@ -96,7 +102,7 @@ fn main() -> Result<()> {
         let host = args
             .host
             .ok_or_else(|| anyhow::anyhow!("--test requires --host"))?;
-        return headless_test(host, args.port, args.username, args.password);
+        return headless_test(host, args.port, args.username, args.password, args.quality);
     }
 
     if args.sftp_test {
@@ -131,6 +137,7 @@ fn main() -> Result<()> {
                 .clone()
                 .or_else(|| (!saved.password.is_empty()).then(|| saved.password.clone())),
             source_session: Some(saved.identity()),
+            quality: args.quality,
         })
     } else {
         args.host.clone().map(|host| {
@@ -151,6 +158,7 @@ fn main() -> Result<()> {
                 username,
                 password,
                 source_session: saved.map(|s| s.identity()),
+                quality: args.quality,
             }
         })
     };
@@ -165,7 +173,13 @@ fn main() -> Result<()> {
     eframe::run_native(
         "IronVNC",
         native_options,
-        Box::new(move |cc| Ok(Box::new(app::VncApp::new(cc, initial_connection)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::VncApp::new(
+                cc,
+                initial_connection,
+                args.quality,
+            )))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
 }
@@ -223,6 +237,7 @@ fn headless_test(
     port: u16,
     username: Option<String>,
     password: Option<String>,
+    quality: QualityMode,
 ) -> Result<()> {
     use connection::{VncConnection, VncEvent};
     use std::time::{Duration, Instant};
@@ -234,6 +249,7 @@ fn headless_test(
         username,
         password,
         source_session: None,
+        quality,
     });
 
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -325,6 +341,7 @@ fn headless_test(
             }
             Ok(VncEvent::UpdateComplete(permit)) => drop(permit),
             Ok(VncEvent::ProfileUpdate(_)) => {}
+            Ok(VncEvent::Bandwidth(_)) => {}
             Ok(VncEvent::ClipboardText(_) | VncEvent::ClipboardStatus { .. }) => {}
             Ok(VncEvent::Error(e)) => {
                 println!("[test] FAIL: {e}");
@@ -345,6 +362,29 @@ fn headless_test(
 #[cfg(test)]
 mod cli_tests {
     use super::*;
+
+    #[test]
+    fn quality_is_validated_for_normal_and_headless_connections() {
+        assert_eq!(
+            Args::try_parse_from(["ironvnc"]).unwrap().quality,
+            QualityMode::Auto
+        );
+        for mode in QualityMode::ALL {
+            let value = mode.to_string();
+            let args = Args::try_parse_from([
+                "ironvnc",
+                "--profile-cpu",
+                "--host",
+                "127.0.0.1",
+                "--quality",
+                &value,
+            ])
+            .unwrap();
+            assert_eq!(args.quality, mode);
+        }
+        assert!(Args::try_parse_from(["ironvnc", "--quality", "10"]).is_err());
+        assert!(Args::try_parse_from(["ironvnc", "--quality", "fastest"]).is_err());
+    }
 
     #[test]
     fn vnc_username_and_ssh_user_are_distinct_options() {
