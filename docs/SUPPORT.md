@@ -36,6 +36,23 @@ metadata, documentation, lockfile, `BUILD-INFO.json` and `SHA256SUMS`. A separat
 SHA256 file covers each archive. Build info records source SHA, toolchain,
 native runner, binary digest, and workflow URL.
 
+## Adaptive quality verification
+
+The 2026-12-02 adaptive Tight/JPEG change was verified locally on Linux x86_64:
+153 release tests and all 15 actual-binary RFB fixture cases passed. The added
+cases exercise live settings, persistent compression streams, JPEG decoding,
+bandwidth degradation and recovery, static-screen Lossless refresh, and repeated
+clipboard capabilities. Existing resize and backpressure coverage remains active.
+
+A paired synthetic-server benchmark completed 32 runs / 384 ordered updates.
+Its strongest byte reduction was 19.25x in one lossy texture scenario; sparse
+desktop latency was mixed. No 300x improvement, native GUI/GPU performance,
+real-server interoperability or cross-platform execution is established by
+that measurement. Strict Clippy retains the same 18 baseline findings, with
+no new findings. See the [method, results and source hashes](research/adaptive-bandwidth.md).
+The hosted workflow above is a separate verification path; its existence does
+not mean this candidate has completed all six targets.
+
 ## Reproduce locally
 
 ```sh

@@ -1,7 +1,8 @@
-use crate::connection::{ConnectionParams, FbRect, VncCommand, VncEvent};
+use crate::connection::{BandwidthStats, ConnectionParams, FbRect, VncCommand, VncEvent};
 use crate::framebuffer::Framebuffer;
 use crate::profiling::{self, TimedStream, UpdateProfile};
 use crate::protocol::{
+    bandwidth::{BandwidthController, QualityMode, QualitySettings},
     clipboard::Clipboard,
     encoding::{copyrect, hextile, raw, tight, zrle},
     messages::{encoding as enc, server_msg, PixelFormat},
@@ -46,6 +47,7 @@ impl VncClient {
         )
         .await
         .map_err(|_| anyhow::anyhow!("Connection timed out after 10 seconds"))??;
+        stream.set_nodelay(true)?;
 
         // --- Protocol version handshake ---
         let mut ver_buf = [0u8; 12];
@@ -121,24 +123,10 @@ impl VncClient {
         )?;
         send_event(&event_tx, VncEvent::DesktopName(name))?;
 
-        // --- SetEncodings (prefer ZRLE > Hextile > CopyRect > Raw; Tight last) ---
-        let encodings: &[i32] = &[
-            enc::ZRLE,
-            enc::HEXTILE,
-            enc::COPY_RECT,
-            enc::RAW,
-            enc::DESKTOP_SIZE,
-            enc::TIGHT,
-            enc::EXTENDED_CLIPBOARD,
-        ];
-        let mut enc_msg = Vec::with_capacity(4 + encodings.len() * 4);
-        enc_msg.push(crate::protocol::messages::client_msg::SET_ENCODINGS);
-        enc_msg.push(0);
-        enc_msg.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
-        for &e in encodings {
-            enc_msg.extend_from_slice(&e.to_be_bytes());
-        }
-        stream.write_all(&enc_msg).await?;
+        let mut bandwidth = BandwidthController::new(params.quality);
+        let mut desired_quality = params.quality;
+        let mut sent_settings = bandwidth.settings();
+        send_encodings(&mut stream, sent_settings).await?;
 
         let mut fb = Framebuffer::new(fb_width as u32, fb_height as u32);
         let mut zrle_decomp = Decompress::new(true);
@@ -151,8 +139,33 @@ impl VncClient {
 
         // --- Main message loop ---
         loop {
-            if !drain_commands(&mut stream, &mut clipboard, &event_tx, &cmd_rx).await? {
+            if !drain_commands(
+                &mut stream,
+                &mut clipboard,
+                &event_tx,
+                &cmd_rx,
+                &mut desired_quality,
+            )
+            .await?
+            {
                 return Ok(());
+            }
+
+            // Only renegotiate between complete messages. Pixel format and the
+            // persistent Tight/ZRLE streams are unchanged. An idle incremental
+            // request may be outstanding; the peer can still accept settings.
+            if bandwidth.mode() != desired_quality {
+                bandwidth.set_mode(desired_quality);
+            }
+            let settings = bandwidth.settings();
+            if settings != sent_settings {
+                send_encodings(&mut stream, settings).await?;
+                // A manual lossless selection must replace old JPEG pixels even
+                // on a static desktop. Automatic switches remain incremental.
+                request_full |=
+                    settings.jpeg_quality.is_none() && sent_settings.jpeg_quality.is_some();
+                sent_settings = settings;
+                info!("Requested {} quality: {:?}", bandwidth.mode(), settings);
             }
 
             // Reserve capacity before requesting more pixels. When the UI is
@@ -172,6 +185,14 @@ impl VncClient {
                     request_full = false;
                     request_permit = Some(permit);
                 }
+            } else if request_full {
+                // Upgrade the outstanding incremental request using its credit,
+                // rather than waiting forever for a static screen to change.
+                // RFB may satisfy both requests with one update. Any additional
+                // response still goes through the unsolicited-update credits.
+                send_fb_update_request(&mut stream, false, 0, 0, fb.width as u16, fb.height as u16)
+                    .await?;
+                request_full = false;
             }
 
             // Wait for the next server message, but only briefly: a VNC server
@@ -200,7 +221,15 @@ impl VncClient {
                         // Check shutdown before acquiring a credit: dropping
                         // the owner can both enqueue Disconnect and release
                         // queued fences, even when no payload follows a header.
-                        if !drain_commands(&mut stream, &mut clipboard, &event_tx, &cmd_rx).await? {
+                        if !drain_commands(
+                            &mut stream,
+                            &mut clipboard,
+                            &event_tx,
+                            &cmd_rx,
+                            &mut desired_quality,
+                        )
+                        .await?
+                        {
                             return Ok(());
                         }
                         if let Some(permit) = request_permit.take() {
@@ -212,7 +241,7 @@ impl VncClient {
                         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                     };
                     let credit_wait = profile_started.map_or(Duration::ZERO, |s| s.elapsed());
-                    let decode_started = profile_enabled.then(Instant::now);
+                    let decode_started = Instant::now();
                     stream.begin_update(profile_enabled);
                     let _framebuffer_measurement = profiling::begin_framebuffer(profile_enabled);
                     stream.read_u8().await?;
@@ -226,6 +255,9 @@ impl VncClient {
                     let mut resized = false;
                     let mut resize_count = 0u16;
                     let mut resize_pixels = 0u64;
+                    let mut encoding_mask = 0u8;
+                    let mut tight_bytes = 0u64;
+                    let mut tight_pixels = 0u64;
 
                     // Collect the bounds of each drawn rectangle so we can send
                     // only those regions to the UI (partial texture updates).
@@ -258,14 +290,17 @@ impl VncClient {
                         }
                         match encoding {
                             enc::RAW => {
+                                encoding_mask |= 1;
                                 raw::decode(&mut stream, &mut fb, &pf, rx, ry, rw, rh).await?;
                                 dirty.push((rx, ry, rw, rh));
                             }
                             enc::COPY_RECT => {
+                                encoding_mask |= 2;
                                 copyrect::decode(&mut stream, &mut fb, rx, ry, rw, rh).await?;
                                 dirty.push((rx, ry, rw, rh));
                             }
                             enc::ZRLE => {
+                                encoding_mask |= 4;
                                 zrle::decode(
                                     &mut stream,
                                     &mut fb,
@@ -280,10 +315,13 @@ impl VncClient {
                                 dirty.push((rx, ry, rw, rh));
                             }
                             enc::HEXTILE => {
+                                encoding_mask |= 8;
                                 hextile::decode(&mut stream, &mut fb, &pf, rx, ry, rw, rh).await?;
                                 dirty.push((rx, ry, rw, rh));
                             }
                             enc::TIGHT => {
+                                encoding_mask |= 16;
+                                let before = stream.update_bytes();
                                 tight::decode(
                                     &mut stream,
                                     &mut fb,
@@ -295,6 +333,8 @@ impl VncClient {
                                     &mut tight_state,
                                 )
                                 .await?;
+                                tight_bytes += stream.update_bytes() - before;
+                                tight_pixels += u64::from(rw) * u64::from(rh);
                                 dirty.push((rx, ry, rw, rh));
                             }
                             enc::DESKTOP_SIZE => {
@@ -336,7 +376,18 @@ impl VncClient {
 
                     let receive = stream.finish_update();
                     let framebuffer = profiling::finish_framebuffer();
-                    let decode_apply = decode_started.map_or(Duration::ZERO, |s| s.elapsed());
+                    let decode_apply = decode_started.elapsed();
+                    // Include the message type, consumed before begin_update.
+                    let update_bytes = stream.update_bytes().saturating_add(1);
+                    // Mixed Raw/ZRLE/Hextile or cursor-only updates cannot tell
+                    // us whether changing a Tight JPEG hint will help.
+                    bandwidth.observe(
+                        tight_bytes,
+                        tight_pixels,
+                        decode_apply,
+                        encoding_mask & 16 != 0 && encoding_mask & (1 | 4 | 8) == 0,
+                        Instant::now(),
+                    );
                     let snapshot_started = profile_enabled.then(Instant::now);
                     let mut prepared_rects = None;
                     if !dirty.is_empty() {
@@ -387,6 +438,23 @@ impl VncClient {
                     if let Some(rects) = prepared_rects {
                         send_event(&event_tx, VncEvent::FramebufferRects(rects))?;
                     }
+                    send_event(
+                        &event_tx,
+                        VncEvent::Bandwidth(BandwidthStats {
+                            requested: sent_settings,
+                            encoding: match encoding_mask {
+                                0 => "No pixels",
+                                1 => "Raw",
+                                2 => "CopyRect",
+                                4 => "ZRLE",
+                                8 => "Hextile",
+                                16 => "Tight",
+                                _ => "Mixed",
+                            },
+                            update_bytes,
+                            update_elapsed: decode_apply,
+                        }),
+                    )?;
 
                     // FIFO fence follows every event in this update, including
                     // resize-only, cursor-only and empty updates. Dequeuing it
@@ -448,6 +516,7 @@ async fn drain_commands<S: tokio::io::AsyncWrite + Unpin>(
     clipboard: &mut Clipboard,
     event_tx: &Sender<VncEvent>,
     cmd_rx: &Receiver<VncCommand>,
+    desired_quality: &mut QualityMode,
 ) -> Result<bool> {
     loop {
         let cmd = match cmd_rx.try_recv() {
@@ -456,6 +525,7 @@ async fn drain_commands<S: tokio::io::AsyncWrite + Unpin>(
             Err(crossbeam_channel::TryRecvError::Disconnected) => return Ok(false),
         };
         match cmd {
+            VncCommand::SetQuality(mode) => *desired_quality = mode,
             VncCommand::Disconnect => return Ok(false),
             VncCommand::KeyEvent { down, keysym } => {
                 send_key_event(stream, down, keysym).await?;
@@ -505,6 +575,35 @@ async fn drain_commands<S: tokio::io::AsyncWrite + Unpin>(
             VncCommand::ProvidePassword(_) | VncCommand::ProvideCredentials(_) => {}
         }
     }
+}
+
+/// Resend the complete capability list: SetEncodings replaces the previous list.
+/// Quality/compression are server hints, not an acknowledgement or bitrate cap.
+async fn send_encodings<S: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    settings: QualitySettings,
+) -> Result<()> {
+    let mut encodings = vec![
+        enc::COPY_RECT,
+        enc::TIGHT,
+        enc::ZRLE,
+        enc::HEXTILE,
+        enc::RAW,
+        enc::DESKTOP_SIZE,
+        enc::EXTENDED_CLIPBOARD,
+        enc::COMPRESS_LEVEL_0 + i32::from(settings.compression),
+    ];
+    if let Some(quality) = settings.jpeg_quality {
+        encodings.push(enc::QUALITY_LEVEL_0 + i32::from(quality));
+    }
+    let mut message = Vec::with_capacity(4 + encodings.len() * 4);
+    message.extend_from_slice(&[crate::protocol::messages::client_msg::SET_ENCODINGS, 0]);
+    message.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
+    for encoding in encodings {
+        message.extend_from_slice(&encoding.to_be_bytes());
+    }
+    stream.write_all(&message).await?;
+    Ok(())
 }
 
 fn send_event(event_tx: &Sender<VncEvent>, event: VncEvent) -> Result<()> {
@@ -622,6 +721,7 @@ where
 #[cfg(test)]
 mod tests {
     mod backpressure;
+    mod bandwidth;
     mod desktop_size;
     mod text_input;
 
@@ -690,6 +790,7 @@ mod tests {
             username: None,
             password: None,
             source_session: None,
+            quality: QualityMode::Auto,
         }
     }
 
@@ -698,6 +799,9 @@ mod tests {
             if let Ok(event) = receiver.try_recv() {
                 if let VncEvent::UpdateComplete(permit) = event {
                     drop(permit);
+                    continue;
+                }
+                if matches!(event, VncEvent::Bandwidth(_)) {
                     continue;
                 }
                 return event;

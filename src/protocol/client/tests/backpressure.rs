@@ -71,6 +71,7 @@ async fn paused_consumer_limits_updates_without_blocking_input_or_disconnect() {
 async fn raw_event(receiver: &Receiver<VncEvent>) -> VncEvent {
     loop {
         match receiver.try_recv() {
+            Ok(VncEvent::Bandwidth(_)) => continue,
             Ok(event) => return event,
             Err(crossbeam_channel::TryRecvError::Empty) => {
                 tokio::time::sleep(Duration::from_millis(1)).await;

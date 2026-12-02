@@ -1,4 +1,5 @@
 pub mod ard;
+pub mod bandwidth;
 pub mod client;
 pub mod clipboard;
 pub mod encoding;
