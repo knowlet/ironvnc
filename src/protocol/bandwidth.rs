@@ -156,9 +156,14 @@ impl BandwidthController {
         // treating a cheap Fill or tiny changed region as a fast-link probe.
         let substantial = bytes >= MIN_SAMPLE_BYTES
             || (bytes >= MIN_COMPRESSED_SAMPLE_BYTES && tight_pixels >= MIN_SAMPLE_PIXELS);
-        if !uses_tight || !substantial || elapsed.is_zero() {
+        if !uses_tight || elapsed.is_zero() {
             self.clear_streaks();
             self.last_sample = None;
+            return false;
+        }
+        if !substantial {
+            // Small Tight damage is neutral. Keep the last qualifying time,
+            // so a stream of tiny updates cannot keep stale evidence alive.
             return false;
         }
         if let Some(previous) = self.last_sample {
@@ -400,6 +405,39 @@ mod tests {
             );
         }
         assert_eq!(controller.settings().jpeg_quality, Some(8));
+    }
+
+    #[test]
+    fn small_tight_updates_are_neutral_without_refreshing_the_evidence_age() {
+        let start = Instant::now();
+        let tiny = |controller: &mut BandwidthController, at_ms| {
+            assert!(!controller.observe(
+                480,
+                640 * 12,
+                Duration::from_millis(8),
+                true,
+                start + Duration::from_millis(at_ms)
+            ));
+        };
+
+        let mut controller = BandwidthController::new(QualityMode::Auto);
+        assert!(!sample(&mut controller, start, 0, 190));
+        tiny(&mut controller, 220);
+        tiny(&mut controller, 780);
+        assert!(sample(&mut controller, start, 1100, 190));
+        assert_eq!(controller.settings().jpeg_quality, Some(2));
+
+        // A steady trickle of tiny updates must not keep old pressure alive.
+        let mut controller = BandwidthController::new(QualityMode::Auto);
+        assert!(!sample(&mut controller, start, 0, 190));
+        for at_ms in (100..=2600).step_by(100) {
+            tiny(&mut controller, at_ms);
+        }
+        assert!(!sample(&mut controller, start, 3000, 190));
+        assert_eq!(controller.settings().jpeg_quality, Some(6));
+        tiny(&mut controller, 3060);
+        assert!(sample(&mut controller, start, 3250, 190));
+        assert_eq!(controller.settings().jpeg_quality, Some(2));
     }
 
     #[test]

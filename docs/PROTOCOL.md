@@ -27,6 +27,9 @@ Auto starts at JPEG 6 and selects among 2/6/8; Lossless omits the JPEG hint.
 The extension values and Tight's JPEG permission requirement are specified in
 the [pinned community specification](https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst).
 The peer chooses the actual encoding and may ignore preferences.
+Small Tight updates neither reset nor extend the lifetime of evidence from
+substantial Tight updates. Evidence still expires during a long gap in
+qualifying updates.
 
 Live changes occur between complete server messages, preserving both the four
 Tight zlib streams and the connection's ZRLE stream. Automatic changes keep

@@ -511,6 +511,37 @@ async fn sustained_slow_tight_updates_lower_quality_and_keep_it_afterward() {
 }
 
 #[tokio::test]
+async fn interleaved_tight_fills_do_not_interrupt_a_wire_downgrade() {
+    fixture(QualityMode::Auto, 96, 96, |mut peer| async move {
+        let large = update(&[large_tight()]);
+        let small = update(&[rect(7, 1, 1, &[0x80, 0, 255, 0])]);
+        let mut quality = 6;
+        let mut changes = 0;
+        for index in 0..3 {
+            let result = slow_update(&mut peer, &large).await;
+            assert_eq!(result.stats.requested.jpeg_quality, Some(quality));
+            assert_eq!(result.stats.encoding, "Tight");
+            if let Some(settings) = peer.request_with_optional_settings().await {
+                assert!(index > 0, "one slow observation must not change quality");
+                assert_eq!(settings, expected_encodings(Some(2)));
+                changes += 1;
+                quality = 2;
+            }
+
+            let result = peer.send(&small).await;
+            assert_eq!(result.stats.requested.jpeg_quality, Some(quality));
+            assert_eq!(result.stats.encoding, "Tight");
+            // The small update itself must never renegotiate quality.
+            peer.request(true).await;
+        }
+        assert_eq!(changes, 1, "interleaved Tight fills hid sustained pressure");
+        peer.quiet().await;
+        peer
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn compact_large_tight_updates_restore_quality_after_link_recovery() {
     let mut seed = 0x1234_5678u32;
     let motif: Vec<_> = (0..4096)
