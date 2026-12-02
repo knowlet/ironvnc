@@ -1,0 +1,2306 @@
+{
+  "baseline_commit": "c8d0f01417379341a972db9d7f6b5071fa6ef0bd",
+  "measured_candidate_commit": "955d070f0bb57f4aeed5dd980bad112a4d7b70b5",
+  "aggregation": "Median of two per-run values per arm; not pooled percentiles. Each run has 12 ordered updates, timing excludes first two; byte totals include all updates and both directions.",
+  "completed_runs": 32,
+  "completed_updates": 384,
+  "environment": {
+    "observed_utc": "2026-12-02T06:10:56.811107+00:00",
+    "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "logical_cpus": 9,
+    "affinity_cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "memory": {
+      "MemTotal": "10206444 kB",
+      "MemAvailable": "9266184 kB"
+    },
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "machine": "x86_64",
+    "python": "3.12.16",
+    "pillow": "13.0.0",
+    "zlib": "1.3.2",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5\n",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "script_sha256": "6dafd460b48a7865f19be04fb98ac6339ea0fc64211b864c80f2db72c9835982",
+    "limitations": [
+      "shared cloud CPU; no affinity pinning or frequency control",
+      "paced loopback with no WAN RTT or packet-loss simulation",
+      "no native window/GPU/display measurement",
+      "fixture encoder differs from real VNC server heuristics",
+      "Pillow reconstruction RMSE is not measured viewer output error"
+    ]
+  },
+  "source_provenance": {
+    "candidate_commit": "955d070f0bb57f4aeed5dd980bad112a4d7b70b5",
+    "baseline_commit": "c8d0f01417379341a972db9d7f6b5071fa6ef0bd",
+    "candidate_binary": "/workspace/scratch/ed2a1e784055/validation-bin/ironvnc-candidate-f421ae7fbb92",
+    "candidate_binary_sha256": "f421ae7fbb923a64b4ea5a81b6f07a42943516cfafc80a807fbfc5ffea367a9d",
+    "source_files_fingerprint_sha256": "da60d508205f2cf6c293dea82957f7dfa2dad1f71a91338853f3dc8b663e1fe4",
+    "source_files": [
+      {
+        "path": "Cargo.lock",
+        "git_blob": "1ca2eecd6ad2c41d55b46843202eab455b5c924f",
+        "sha256": "cf15bca42a93a5c6ea997e3f353b9cfed1f3f43954ae32499c9a43ccea64d341"
+      },
+      {
+        "path": "Cargo.toml",
+        "git_blob": "3a935f2865b04525dc9fd72a2798a6d18749b5fc",
+        "sha256": "f2748b467edc75675422698db8e14c604975803d88aa4a964c3d993f9ac141d7"
+      },
+      {
+        "path": "build.rs",
+        "git_blob": "ed45691c5c542e401c37bbe0d2097a844940961b",
+        "sha256": "df42e80f425f290bf3ba8d56a12358f78f7527046179fc8552b29c5380177c6a"
+      },
+      {
+        "path": "src/app.rs",
+        "git_blob": "f84dc12cbf3f5bfd695738f725a7a0f36bdfcff9",
+        "sha256": "8711d87a588709c59484fe955cbb16d22b421aa341db99cfd20ddcb6d5fd8a9e"
+      },
+      {
+        "path": "src/app/profile_cpu.rs",
+        "git_blob": "2ab3f8ad6a0b3249b8975b99c8074dc581acbc99",
+        "sha256": "05749f80480edaa81fb0ba3496596b562c5a17d46a22f49273e3f7ecadd4d0c7"
+      },
+      {
+        "path": "src/app/update_tests.rs",
+        "git_blob": "d25359ffea4a660d804e774c228238380ea83e84",
+        "sha256": "7d78c505fef3a23ec8e0ba6b3b353cc211e87c0851565d7817f5b5c8f892b725"
+      },
+      {
+        "path": "src/connection.rs",
+        "git_blob": "d9c67d0de9143b7bba87abf06e7ea822a5857f5a",
+        "sha256": "69d2f2f8a264e1849ef27f7b546b80c08ad3f856630b3e683a6f14f1bfa11af1"
+      },
+      {
+        "path": "src/framebuffer.rs",
+        "git_blob": "431548d7ae732a4b199aa6841fde92199c9297b7",
+        "sha256": "56121ec30c3ce2ffc4b3197d307b960711e4956a20fa5a515b49741076d1ff06"
+      },
+      {
+        "path": "src/main.rs",
+        "git_blob": "e1ffbc9f639b054711a4aaac612dbf0077c8c1b4",
+        "sha256": "ca020f195a7ce905c8441b895a387df7ca57b71ddb2ba1536eaef434ec762684"
+      },
+      {
+        "path": "src/profiling.rs",
+        "git_blob": "c4eb8ebc0d8bf65b4871bc0c2a91dbde35bc7438",
+        "sha256": "04ffd27f955e82e977734ac8e74c69c2392659521784423b3be65b94906f3cd6"
+      },
+      {
+        "path": "src/protocol/ard.rs",
+        "git_blob": "ed999175d3b30d213ec5762e1ec5f63ae108b5b4",
+        "sha256": "ebd4b05d03775dd488ed336e432fa4b90c4dac5e9ea88179dd5356aa8f0f453e"
+      },
+      {
+        "path": "src/protocol/ard/tests.rs",
+        "git_blob": "6360c6cca763e1abd6926fb290945e5a13eb2c20",
+        "sha256": "e0b2b66b9e16d62b08860aa8a4ef0a8c516978a6b377f9ba25d06ea666caa0d0"
+      },
+      {
+        "path": "src/protocol/bandwidth.rs",
+        "git_blob": "5cbee335b5ac84284f7279a0ca0171ecddec586a",
+        "sha256": "6d5537a5f8ed6041dd7c25cf99584f8138c054e4507ad289a53919b0b10d7bad"
+      },
+      {
+        "path": "src/protocol/client.rs",
+        "git_blob": "3b2046e77a3230a1bf87a754cd9014f30f30104b",
+        "sha256": "5623797bfd69ef17eced213f49ddc797435230d03b1b6faabd73c5123e099653"
+      },
+      {
+        "path": "src/protocol/client/tests/backpressure.rs",
+        "git_blob": "7b4825a439f5b95135c12d724c7570ba7183a71e",
+        "sha256": "ad697fd14a9d53e3198b828a15690e238d6f9b7d8eee2ddc1e219d217ef7ebe7"
+      },
+      {
+        "path": "src/protocol/client/tests/bandwidth.rs",
+        "git_blob": "ef17d6139a52ebd257253257c001fa61b4bc9c25",
+        "sha256": "ab16d23130566de01d5377f07ee52775e5f2c80c7b269e6fc814043591ba1f3f"
+      },
+      {
+        "path": "src/protocol/client/tests/desktop_size.rs",
+        "git_blob": "99d3496bb5caa9dfa779145d80734bd08b9c9589",
+        "sha256": "28b75cb2376510b1d90c77b9ac4a3fab49bb71f490458938c73b49e938e01416"
+      },
+      {
+        "path": "src/protocol/client/tests/text_input.rs",
+        "git_blob": "aafcb9ba61aa2447b7a1bf2d594c24547b9d8d86",
+        "sha256": "3a969d8dce43f61d3f8e79e27d5b59522da4254d88d83cb2cf78f436443c45d6"
+      },
+      {
+        "path": "src/protocol/clipboard.rs",
+        "git_blob": "79e21ea7907ca4be67aeb1d6ce772212ec743bc3",
+        "sha256": "9556e9ed2f7c8286b1e27fdbd1d95add98bb4b8311bc55ec82237c261bdcfd30"
+      },
+      {
+        "path": "src/protocol/encoding/copyrect.rs",
+        "git_blob": "846bbff25f11848076d2e90476d201eef82caf86",
+        "sha256": "a7fa01a22495ad7d16c1c17f118a7491298d49ec05c4e7d23f20070babf33f9b"
+      },
+      {
+        "path": "src/protocol/encoding/hextile.rs",
+        "git_blob": "f25eb2ed05e912c3ea32e639711739518e07467f",
+        "sha256": "369e35db0091fcb3d212d27e67db63337ae9a7c0c5518de52b6e09887081a48c"
+      },
+      {
+        "path": "src/protocol/encoding/mod.rs",
+        "git_blob": "0c62df1ec07bdb441192ccbfdd2e213c03501c9c",
+        "sha256": "30bf4360f2759b7245e2c2607fe1ca498e15a6a170de3e92dfa5d4fe05471440"
+      },
+      {
+        "path": "src/protocol/encoding/raw.rs",
+        "git_blob": "fe3758a362359293fb63bb9b0eb76afbb305ecd1",
+        "sha256": "656c75b2e4c5825a9ad7cb3b0364cc7aa58f9043ab2d610d27c810cf336e2ba3"
+      },
+      {
+        "path": "src/protocol/encoding/tight.rs",
+        "git_blob": "ee76d209beec2f4b9f56baf5edbcb2b511feaa68",
+        "sha256": "55a1eb3ee2be275cb391e3be2b83a168fb2648149289a38e746c4728e87fea57"
+      },
+      {
+        "path": "src/protocol/encoding/zrle.rs",
+        "git_blob": "20e002cfa56a9c00a85cc9c8433b16fa9fa36088",
+        "sha256": "fb668860c472079e3e7baa7fbe2431390a798f49830dece9559fd183a06d9115"
+      },
+      {
+        "path": "src/protocol/messages.rs",
+        "git_blob": "d6982e85d7510810eb6e2d8b992f32dec08be15e",
+        "sha256": "112c23fada9ec9a36e6a199a81d644ec4663ca51594e89c0b3da74b9ce8813ea"
+      },
+      {
+        "path": "src/protocol/mod.rs",
+        "git_blob": "6309212729a6de2bb69481eb1957e3f3f2700a1f",
+        "sha256": "1dd45184e1e979e782316d032811d5ba5ab4fb6d32f3164fd8c4370f43ed13db"
+      },
+      {
+        "path": "src/protocol/ra2.rs",
+        "git_blob": "f889b700869e0ca3d03d11473170c1bebf6568d2",
+        "sha256": "edbc89dad24c6aaf05b5b17c1534a1aa0ba74cb3be58a2bc416b21a41d6e7731"
+      },
+      {
+        "path": "src/protocol/security.rs",
+        "git_blob": "0659925a7416cfebe2bfa8f9daaf20599f88e118",
+        "sha256": "2bff6928aa7ebb65757ea1fb6166ccac21cf4ca3f865d38648d438a3c0de3e23"
+      },
+      {
+        "path": "src/protocol/text_input.rs",
+        "git_blob": "b47c09a1a99ae5986729b2c9c181b166d8690c09",
+        "sha256": "6eec662e7429eef8b453b4e4e721dbadf275e6677acff33438c88f44d718af0e"
+      },
+      {
+        "path": "src/sessions.rs",
+        "git_blob": "445a4eedb97878141764558c21c35b375aff47d3",
+        "sha256": "054924cd55dcafb49e83cb5d47bc2b10e6321510816b49265f721d1966ec5c6e"
+      },
+      {
+        "path": "src/transfer.rs",
+        "git_blob": "6e44e086c817de8d4b47ff751a372cf7ccfcbfa1",
+        "sha256": "f4107051e15828d1e44f40a5b007d63f65241b01b0dc1370cb0ebe1ea02e598b"
+      }
+    ]
+  },
+  "benchmark_metadata": {
+    "baseline": "/workspace/scratch/ed2a1e784055/validation-bin/ironvnc-baseline-c8d0f01",
+    "candidate": "/workspace/scratch/ed2a1e784055/validation-bin/ironvnc-candidate-f421ae7fbb92",
+    "binary_sha256": {
+      "baseline": "1cfab5ed6332d2a201a22000e686b7ed6c2b787007acf018822a2e1efd176bd8",
+      "candidate": "f421ae7fbb923a64b4ea5a81b6f07a42943516cfafc80a807fbfc5ffea367a9d"
+    },
+    "script_sha256": "6dafd460b48a7865f19be04fb98ac6339ea0fc64211b864c80f2db72c9835982",
+    "python": "3.12.16",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "pillow": "13.0.0",
+    "zlib": "1.3.2",
+    "settings": {
+      "width": 512,
+      "height": 288,
+      "updates": 12,
+      "warmup": 2,
+      "blocks": 1,
+      "mbps": [
+        1.0,
+        3.0,
+        10.0,
+        50.0
+      ],
+      "quality": "auto"
+    },
+    "fixture_zlib_level": 6,
+    "profile_refresh_ms": 5,
+    "source_seed": 20261202,
+    "compression_hint_policy": "recorded in SetEncodings; fixed zlib level 6 in both arms",
+    "jpeg_quality_mapping": "10 + 10 * RFB level, 4:2:0; synthetic fixture policy",
+    "scope": "RFB framebuffer bytes and real viewer CPU completion; no GUI/GPU",
+    "network_scope": "paced loopback writes; no added WAN RTT or packet loss",
+    "quality_scope": "Pillow decoder reconstruction of server JPEG; not viewer pixel measurement",
+    "source_sha256": {
+      "desktop": "cf7379f37052ad58e8625be8f7c4f924a881add6bb708f2ccabdd06fa56e8d50",
+      "texture": "dbe471f7530a732e3549cef34dd72575500d1f2594e8d3dfb154bbc1d53e93bc"
+    }
+  },
+  "matrix": [
+    {
+      "workload": "desktop",
+      "mbps": 1,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 12102.0,
+        "p50_ms": 4.4808745,
+        "p95_ms": 7.811316,
+        "cpu_completion_updates_s": 203.49653584148507,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 8365.0,
+        "p50_ms": 3.808394,
+        "p95_ms": 6.708614,
+        "cpu_completion_updates_s": 177.62683994213535,
+        "encoder_rmse": 0.0
+      },
+      "byte_reduction_ratio": 1.4467423789599523,
+      "byte_reduction_percent": 30.879193521731953,
+      "p50_latency_ratio": 1.176578500018643,
+      "p95_latency_ratio": 1.164371060848038
+    },
+    {
+      "workload": "desktop",
+      "mbps": 3,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 12102.0,
+        "p50_ms": 3.434887,
+        "p95_ms": 5.910004499999999,
+        "cpu_completion_updates_s": 303.0699346974121,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 8365.0,
+        "p50_ms": 3.26706,
+        "p95_ms": 5.361508000000001,
+        "cpu_completion_updates_s": 274.1359698068165,
+        "encoder_rmse": 0.0
+      },
+      "byte_reduction_ratio": 1.4467423789599523,
+      "byte_reduction_percent": 30.879193521731953,
+      "p50_latency_ratio": 1.0513694269465512,
+      "p95_latency_ratio": 1.1023026544024552
+    },
+    {
+      "workload": "desktop",
+      "mbps": 10,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 12102.0,
+        "p50_ms": 3.7257474999999998,
+        "p95_ms": 5.700183,
+        "cpu_completion_updates_s": 275.04925025877515,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 8360.0,
+        "p50_ms": 2.397141,
+        "p95_ms": 4.914935,
+        "cpu_completion_updates_s": 323.9187770191315,
+        "encoder_rmse": 0.0
+      },
+      "byte_reduction_ratio": 1.4476076555023925,
+      "byte_reduction_percent": 30.92050900677574,
+      "p50_latency_ratio": 1.5542462875567185,
+      "p95_latency_ratio": 1.1597677283626335
+    },
+    {
+      "workload": "desktop",
+      "mbps": 50,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 12097.0,
+        "p50_ms": 2.4853535,
+        "p95_ms": 4.895198,
+        "cpu_completion_updates_s": 324.2735766131909,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 8365.0,
+        "p50_ms": 2.820398,
+        "p95_ms": 6.308676500000001,
+        "cpu_completion_updates_s": 285.59178623036064,
+        "encoder_rmse": 0.0
+      },
+      "byte_reduction_ratio": 1.4461446503287507,
+      "byte_reduction_percent": 30.850624121683058,
+      "p50_latency_ratio": 0.881206659485647,
+      "p95_latency_ratio": 0.7759469042357774
+    },
+    {
+      "workload": "texture",
+      "mbps": 1,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 4712094.0,
+        "p50_ms": 3155.5930945,
+        "p95_ms": 3162.5896795,
+        "cpu_completion_updates_s": 0.31479045120654636,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 244844.0,
+        "p50_ms": 104.386009,
+        "p95_ms": 261.035468,
+        "cpu_completion_updates_s": 7.228091230459011,
+        "encoder_rmse": 11.119959442040313
+      },
+      "byte_reduction_ratio": 19.24529087909036,
+      "byte_reduction_percent": 94.8039236908262,
+      "p50_latency_ratio": 30.230038725783643,
+      "p95_latency_ratio": 12.115555421380515
+    },
+    {
+      "workload": "texture",
+      "mbps": 3,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 4712094.0,
+        "p50_ms": 1056.425108,
+        "p95_ms": 1065.5940545,
+        "cpu_completion_updates_s": 0.9316984163052691,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 380583.0,
+        "p50_ms": 88.213275,
+        "p95_ms": 94.03873899999999,
+        "cpu_completion_updates_s": 11.164382171809018,
+        "encoder_rmse": 9.297823685256569
+      },
+      "byte_reduction_ratio": 12.381251921394282,
+      "byte_reduction_percent": 91.92327232860804,
+      "p50_latency_ratio": 11.975806453167054,
+      "p95_latency_ratio": 11.331437084667844
+    },
+    {
+      "workload": "texture",
+      "mbps": 10,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 4712094.0,
+        "p50_ms": 321.450704,
+        "p95_ms": 325.3616425,
+        "cpu_completion_updates_s": 2.959867532501673,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 380583.0,
+        "p50_ms": 28.902781500000003,
+        "p95_ms": 31.4932365,
+        "cpu_completion_updates_s": 33.9862478943289,
+        "encoder_rmse": 9.297823685256569
+      },
+      "byte_reduction_ratio": 12.381251921394282,
+      "byte_reduction_percent": 91.92327232860804,
+      "p50_latency_ratio": 11.121791305795256,
+      "p95_latency_ratio": 10.331159279231274
+    },
+    {
+      "workload": "texture",
+      "mbps": 50,
+      "baseline": {
+        "runs": 2,
+        "stream_bytes": 4712094.0,
+        "p50_ms": 69.4137535,
+        "p95_ms": 71.67538149999999,
+        "cpu_completion_updates_s": 12.047568170397867,
+        "encoder_rmse": 0.0
+      },
+      "candidate": {
+        "runs": 2,
+        "stream_bytes": 380583.0,
+        "p50_ms": 9.1001055,
+        "p95_ms": 11.1654765,
+        "cpu_completion_updates_s": 114.3106787560702,
+        "encoder_rmse": 9.297823685256569
+      },
+      "byte_reduction_ratio": 12.381251921394282,
+      "byte_reduction_percent": 91.92327232860804,
+      "p50_latency_ratio": 7.627796567852977,
+      "p95_latency_ratio": 6.4193750710057005
+    }
+  ],
+  "validation": {
+    "baseline_release_tests": {
+      "passed": 131,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0
+    },
+    "candidate_release_tests": {
+      "passed": 153,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0
+    },
+    "baseline_rfb_fixture_cases": 15,
+    "candidate_rfb_fixture_cases": 15,
+    "strict_clippy": {
+      "baseline_unique_sites": 18,
+      "candidate_unique_sites": 18,
+      "new": [],
+      "absent": [],
+      "baseline": [
+        {
+          "code": "clippy::int_plus_one",
+          "file": "src/protocol/clipboard.rs",
+          "line": 43,
+          "message": "unnecessary `>= y + 1` or `x - 1 >=`",
+          "source": [
+            "            normalized.len() + normalized.bytes().filter(|&byte| byte == b'\\n').count() + 1",
+            "                <= MAX_TEXT_BYTES,"
+          ]
+        },
+        {
+          "code": "dead_code",
+          "file": "src/connection.rs",
+          "line": 82,
+          "message": "variant `ProvidePassword` is never constructed",
+          "source": [
+            "    ProvidePassword(String),"
+          ]
+        },
+        {
+          "code": "clippy::if_same_then_else",
+          "file": "src/app.rs",
+          "line": 1150,
+          "message": "this `if` has identical blocks",
+          "source": [
+            "        if response.clicked() || restoring_paste_focus {",
+            "            response.request_focus();",
+            "        } else if self.connection.is_some() && ctx.memory(|m| m.focused().is_none()) {"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/protocol/ard.rs",
+          "line": 176,
+          "message": "using `chunks_exact_mut` with a constant chunk size",
+          "source": [
+            "    for block in message.chunks_exact_mut(16) {"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/client.rs",
+          "line": 323,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                                let mask_bytes = ((rw as usize + 7) / 8) * rh as usize;"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 44,
+          "message": "this function has too many arguments (8/7)",
+          "source": [
+            "pub async fn decode<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    state: &mut TightState,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 88,
+          "message": "this function has too many arguments (8/7)",
+          "source": [
+            "async fn fill<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    tight_bpp: usize,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 146,
+          "message": "this function has too many arguments (11/7)",
+          "source": [
+            "async fn basic<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    tight_bpp: usize,",
+            "    stream_idx: usize,",
+            "    has_filter: bool,",
+            "    state: &mut TightState,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 200,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                let row_bytes = (w as usize + 7) / 8;"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 211,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                let row_bytes = (w as usize + 7) / 8;"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/zrle.rs",
+          "line": 9,
+          "message": "this function has too many arguments (8/7)",
+          "source": [
+            "pub async fn decode<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    decomp: &mut Decompress,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/encoding/zrle.rs",
+          "line": 127,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                    let row_bytes = (tile_w as usize * bits_per_idx + 7) / 8;"
+          ]
+        },
+        {
+          "code": "clippy::unnecessary_map_or",
+          "file": "src/sessions.rs",
+          "line": 138,
+          "message": "this `map_or` can be simplified",
+          "source": [
+            "            && username.map_or(true, |u| s.username.as_deref() == Some(u))"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/main.rs",
+          "line": 307,
+          "message": "using `chunks_exact` with a constant chunk size",
+          "source": [
+            "                    .chunks_exact(4)"
+          ]
+        },
+        {
+          "code": "clippy::manual_checked_ops",
+          "file": "src/main.rs",
+          "line": 310,
+          "message": "manual checked division",
+          "source": [
+            "                let pct = if total > 0 {"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/protocol/ard/tests.rs",
+          "line": 149,
+          "message": "using `chunks_exact_mut` with a constant chunk size",
+          "source": [
+            "        for block in encrypted.chunks_exact_mut(16) {"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/protocol/ard/tests.rs",
+          "line": 309,
+          "message": "using `chunks_exact_mut` with a constant chunk size",
+          "source": [
+            "            for block in encrypted.chunks_exact_mut(16) {"
+          ]
+        },
+        {
+          "code": "clippy::err_expect",
+          "file": "src/protocol/security.rs",
+          "line": 641,
+          "message": "called `.err().expect()` on a `Result` value",
+          "source": [
+            "            .err()",
+            "            .expect(\"cancelled credential request\");"
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "code": "clippy::int_plus_one",
+          "file": "src/protocol/clipboard.rs",
+          "line": 43,
+          "message": "unnecessary `>= y + 1` or `x - 1 >=`",
+          "source": [
+            "            normalized.len() + normalized.bytes().filter(|&byte| byte == b'\\n').count() + 1",
+            "                <= MAX_TEXT_BYTES,"
+          ]
+        },
+        {
+          "code": "dead_code",
+          "file": "src/connection.rs",
+          "line": 98,
+          "message": "variant `ProvidePassword` is never constructed",
+          "source": [
+            "    ProvidePassword(String),"
+          ]
+        },
+        {
+          "code": "clippy::if_same_then_else",
+          "file": "src/app.rs",
+          "line": 1198,
+          "message": "this `if` has identical blocks",
+          "source": [
+            "        if response.clicked() || restoring_paste_focus {",
+            "            response.request_focus();",
+            "        } else if self.connection.is_some() && ctx.memory(|m| m.focused().is_none()) {"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/protocol/ard.rs",
+          "line": 176,
+          "message": "using `chunks_exact_mut` with a constant chunk size",
+          "source": [
+            "    for block in message.chunks_exact_mut(16) {"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/client.rs",
+          "line": 363,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                                let mask_bytes = ((rw as usize + 7) / 8) * rh as usize;"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 44,
+          "message": "this function has too many arguments (8/7)",
+          "source": [
+            "pub async fn decode<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    state: &mut TightState,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 88,
+          "message": "this function has too many arguments (8/7)",
+          "source": [
+            "async fn fill<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    tight_bpp: usize,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 146,
+          "message": "this function has too many arguments (11/7)",
+          "source": [
+            "async fn basic<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    tight_bpp: usize,",
+            "    stream_idx: usize,",
+            "    has_filter: bool,",
+            "    state: &mut TightState,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 200,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                let row_bytes = (w as usize + 7) / 8;"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/encoding/tight.rs",
+          "line": 211,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                let row_bytes = (w as usize + 7) / 8;"
+          ]
+        },
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/protocol/encoding/zrle.rs",
+          "line": 9,
+          "message": "this function has too many arguments (8/7)",
+          "source": [
+            "pub async fn decode<S>(",
+            "    stream: &mut S,",
+            "    fb: &mut Framebuffer,",
+            "    pf: &PixelFormat,",
+            "    x: u16,",
+            "    y: u16,",
+            "    w: u16,",
+            "    h: u16,",
+            "    decomp: &mut Decompress,",
+            ") -> Result<()>",
+            "where",
+            "    S: AsyncRead + Unpin,"
+          ]
+        },
+        {
+          "code": "clippy::manual_div_ceil",
+          "file": "src/protocol/encoding/zrle.rs",
+          "line": 127,
+          "message": "manually reimplementing `div_ceil`",
+          "source": [
+            "                    let row_bytes = (tile_w as usize * bits_per_idx + 7) / 8;"
+          ]
+        },
+        {
+          "code": "clippy::unnecessary_map_or",
+          "file": "src/sessions.rs",
+          "line": 138,
+          "message": "this `map_or` can be simplified",
+          "source": [
+            "            && username.map_or(true, |u| s.username.as_deref() == Some(u))"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/main.rs",
+          "line": 323,
+          "message": "using `chunks_exact` with a constant chunk size",
+          "source": [
+            "                    .chunks_exact(4)"
+          ]
+        },
+        {
+          "code": "clippy::manual_checked_ops",
+          "file": "src/main.rs",
+          "line": 326,
+          "message": "manual checked division",
+          "source": [
+            "                let pct = if total > 0 {"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/protocol/ard/tests.rs",
+          "line": 149,
+          "message": "using `chunks_exact_mut` with a constant chunk size",
+          "source": [
+            "        for block in encrypted.chunks_exact_mut(16) {"
+          ]
+        },
+        {
+          "code": "clippy::chunks_exact_to_as_chunks",
+          "file": "src/protocol/ard/tests.rs",
+          "line": 309,
+          "message": "using `chunks_exact_mut` with a constant chunk size",
+          "source": [
+            "            for block in encrypted.chunks_exact_mut(16) {"
+          ]
+        },
+        {
+          "code": "clippy::err_expect",
+          "file": "src/protocol/security.rs",
+          "line": 641,
+          "message": "called `.err().expect()` on a `Result` value",
+          "source": [
+            "            .err()",
+            "            .expect(\"cancelled credential request\");"
+          ]
+        }
+      ]
+    },
+    "negative_control": "Command: /workspace/scratch/ed2a1e784055/bandwidth-byte-floor-mutant-tests tests::compressed_large_updates_recover_after_quality_reduces_their_wire_size --exact\nMutant source SHA256: 66dff9837976efcd8069109361623465ae5ebd71c548b3e2aa2d3aae95554ddf\nExpected exit: 101\nActual exit: 101\n\n\nrunning 1 test\ntest tests::compressed_large_updates_recover_after_quality_reduces_their_wire_size ... FAILED\n\nfailures:\n\n---- tests::compressed_large_updates_recover_after_quality_reduces_their_wire_size stdout ----\n\nthread 'tests::compressed_large_updates_recover_after_quality_reduces_their_wire_size' (7) panicked at /workspace/scratch/ed2a1e784055/bandwidth-byte-floor-mutant.rs:348:13:\nassertion `left == right` failed\n  left: false\n right: true\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::compressed_large_updates_recover_after_quality_reduces_their_wire_size\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s\n\n"
+  },
+  "runs": [
+    {
+      "run": "desktop-1mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 4.422356,
+        "p95": 6.528831
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.165346,
+        "p95": 0.238961
+      },
+      "cpu_updates_per_second": 195.51791261253032,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.19638290399961988,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "desktop-1mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 4.069373,
+        "p95": 6.730645
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.107644,
+        "p95": 0.198622
+      },
+      "cpu_updates_per_second": 196.5873570651552,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.11222133199999007,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-1mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 3.547415,
+        "p95": 6.686583
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.128809,
+        "p95": 0.268423
+      },
+      "cpu_updates_per_second": 158.66632281911552,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.1219972929998221,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-1mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 4.539393,
+        "p95": 9.093801
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.121876,
+        "p95": 0.197063
+      },
+      "cpu_updates_per_second": 211.4751590704398,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.18442409499994028,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "desktop-3mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 3.962686,
+        "p95": 5.937341
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.140685,
+        "p95": 0.196624
+      },
+      "cpu_updates_per_second": 252.6164467790196,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.13652823499978695,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "desktop-3mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 3.043476,
+        "p95": 5.03261
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.109915,
+        "p95": 0.129015
+      },
+      "cpu_updates_per_second": 295.2277903823643,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.07093888100007462,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-3mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 3.490644,
+        "p95": 5.690406
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.108755,
+        "p95": 0.22121
+      },
+      "cpu_updates_per_second": 253.04414923126873,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.07146401699992566,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-3mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 2.907088,
+        "p95": 5.882668
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.131368,
+        "p95": 0.210232
+      },
+      "cpu_updates_per_second": 353.52342261580463,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.1268802979998327,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "desktop-10mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 4.679269,
+        "p95": 6.157684
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.187083,
+        "p95": 2.511608
+      },
+      "cpu_updates_per_second": 255.2859726229621,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.15461117799986823,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "desktop-10mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 2.549464,
+        "p95": 5.026982
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.092096,
+        "p95": 0.132782
+      },
+      "cpu_updates_per_second": 294.23294598873696,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.06233405400007541,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-10mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 194,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 2.244818,
+        "p95": 4.802888
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.092789,
+        "p95": 0.127162
+      },
+      "cpu_updates_per_second": 353.604608049526,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.05567214300026535,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-10mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 2.772226,
+        "p95": 5.242682
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.136433,
+        "p95": 0.194353
+      },
+      "cpu_updates_per_second": 294.81252789458813,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.10706356399987271,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "desktop-50mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 2.300717,
+        "p95": 4.909336
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.158649,
+        "p95": 0.580013
+      },
+      "cpu_updates_per_second": 294.62335938982324,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.10604846499973064,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "desktop-50mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 2.346348,
+        "p95": 6.828788
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.121252,
+        "p95": 0.172648
+      },
+      "cpu_updates_per_second": 276.64815675327196,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.05694795999988855,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-50mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "desktop",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 8084,
+      "wire_bytes_after_warmup": 2301,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 8161,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 3.294448,
+        "p95": 5.788565
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.109423,
+        "p95": 0.171075
+      },
+      "cpu_updates_per_second": 294.5354157074494,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.060251348999827314,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "desktop-50mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "desktop",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 11829,
+      "wire_bytes_after_warmup": 2244,
+      "client_stream_bytes": 186,
+      "server_stream_bytes": 11906,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 2.66999,
+        "p95": 4.88106
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 0.127461,
+        "p95": 0.169171
+      },
+      "cpu_updates_per_second": 353.9237938365587,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 0.10127949000025183,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-1mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 3156.193264,
+        "p95": 3163.512181
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 18.501152,
+        "p95": 58.235913
+      },
+      "cpu_updates_per_second": 0.3145017520209088,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 38.16991838199965,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-1mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 244523,
+      "wire_bytes_after_warmup": 181748,
+      "client_stream_bytes": 244,
+      "server_stream_bytes": 244600,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 104.464857,
+        "p95": 261.119674
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 2.401177,
+        "p95": 3.300736
+      },
+      "cpu_updates_per_second": 7.231091071058146,
+      "encoder_reconstruction_rmse": 11.119959442040313,
+      "encoder_reconstruction_psnr_db": 27.208739543848637,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 2.0766675469999427,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ],
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -30
+        ]
+      ]
+    },
+    {
+      "run": "texture-1mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 244523,
+      "wire_bytes_after_warmup": 181748,
+      "client_stream_bytes": 244,
+      "server_stream_bytes": 244600,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 104.307161,
+        "p95": 260.951262
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 2.376531,
+        "p95": 3.927342
+      },
+      "cpu_updates_per_second": 7.225091389859875,
+      "encoder_reconstruction_rmse": 11.119959442040313,
+      "encoder_reconstruction_psnr_db": 27.208739543848637,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 2.04633839600001,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ],
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -30
+        ]
+      ]
+    },
+    {
+      "run": "texture-1mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 1.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 3154.992925,
+        "p95": 3161.667178
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 18.460475,
+        "p95": 24.834064
+      },
+      "cpu_updates_per_second": 0.3150791503921839,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 38.12916485200003,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-3mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 1057.118382,
+        "p95": 1063.68107
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 19.675664,
+        "p95": 23.310515
+      },
+      "cpu_updates_per_second": 0.9291675836139759,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 12.97145932300009,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-3mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 380302,
+      "wire_bytes_after_warmup": 317527,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 380379,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 87.400033,
+        "p95": 90.086463
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 2.327278,
+        "p95": 2.598163
+      },
+      "cpu_updates_per_second": 11.244360433191085,
+      "encoder_reconstruction_rmse": 9.297823685256569,
+      "encoder_reconstruction_psnr_db": 28.763177480806718,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 1.0986617520002255,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "texture-3mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 380302,
+      "wire_bytes_after_warmup": 317527,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 380379,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 89.026517,
+        "p95": 97.991015
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 2.459213,
+        "p95": 5.001655
+      },
+      "cpu_updates_per_second": 11.084403910426952,
+      "encoder_reconstruction_rmse": 9.297823685256569,
+      "encoder_reconstruction_psnr_db": 28.763177480806718,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 1.0927752200000214,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "texture-3mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 3.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 1055.731834,
+        "p95": 1067.507039
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 15.856682,
+        "p95": 18.871454
+      },
+      "cpu_updates_per_second": 0.9342292489965621,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 12.890685541000039,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-10mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 321.368414,
+        "p95": 324.482595
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 16.47823,
+        "p95": 22.975725
+      },
+      "cpu_updates_per_second": 2.956522092713338,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 4.122694272999979,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-10mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 380302,
+      "wire_bytes_after_warmup": 317527,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 380379,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 28.56011,
+        "p95": 30.976428
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 2.214441,
+        "p95": 2.907306
+      },
+      "cpu_updates_per_second": 33.98347933177273,
+      "encoder_reconstruction_rmse": 9.297823685256569,
+      "encoder_reconstruction_psnr_db": 28.763177480806718,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 0.3664536539999972,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "texture-10mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 380302,
+      "wire_bytes_after_warmup": 317527,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 380379,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 29.245453,
+        "p95": 32.010045
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 2.182733,
+        "p95": 3.103125
+      },
+      "cpu_updates_per_second": 33.989016456885075,
+      "encoder_reconstruction_rmse": 9.297823685256569,
+      "encoder_reconstruction_psnr_db": 28.763177480806718,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 0.3666649769998003,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "texture-10mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 10.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 321.532994,
+        "p95": 326.24069
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 16.427342,
+        "p95": 20.777389
+      },
+      "cpu_updates_per_second": 2.963212972290008,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 4.095722422000108,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-50mbps-0-0-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 70.467424,
+        "p95": 72.284793
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 15.371631,
+        "p95": 17.696672
+      },
+      "cpu_updates_per_second": 12.085583381926442,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 1.0513324789999388,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    },
+    {
+      "run": "texture-50mbps-0-1-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 380302,
+      "wire_bytes_after_warmup": 317527,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 380379,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 8.693918,
+        "p95": 10.94328
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 1.97974,
+        "p95": 2.32786
+      },
+      "cpu_updates_per_second": 110.71501107334636,
+      "encoder_reconstruction_rmse": 9.297823685256569,
+      "encoder_reconstruction_psnr_db": 28.763177480806718,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 0.12096516700012216,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "texture-50mbps-0-2-candidate",
+      "arm": "candidate",
+      "workload": "texture",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 380302,
+      "wire_bytes_after_warmup": 317527,
+      "client_stream_bytes": 204,
+      "server_stream_bytes": 380379,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 9.506293,
+        "p95": 11.387673
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 1.952548,
+        "p95": 2.960623
+      },
+      "cpu_updates_per_second": 117.90634643879405,
+      "encoder_reconstruction_rmse": 9.297823685256569,
+      "encoder_reconstruction_psnr_db": 28.763177480806718,
+      "lossless_encoder_reconstruction": false,
+      "elapsed_seconds": 0.11580379299994092,
+      "negotiations": [
+        [
+          1,
+          7,
+          16,
+          5,
+          0,
+          -223,
+          -1063131698,
+          -254,
+          -26
+        ]
+      ]
+    },
+    {
+      "run": "texture-50mbps-0-3-baseline",
+      "arm": "baseline",
+      "workload": "texture",
+      "mbps": 50.0,
+      "width": 512,
+      "height": 288,
+      "complete": true,
+      "returncode": 0,
+      "error": null,
+      "updates": 12,
+      "wire_bytes_all_updates": 4711821,
+      "wire_bytes_after_warmup": 3930895,
+      "client_stream_bytes": 196,
+      "server_stream_bytes": 4711898,
+      "source_sent_to_cpu_ms": {
+        "n": 10,
+        "p50": 68.360083,
+        "p95": 71.06597
+      },
+      "fixture_encode_ms": {
+        "n": 10,
+        "p50": 16.284383,
+        "p95": 17.363455
+      },
+      "cpu_updates_per_second": 12.009552958869289,
+      "encoder_reconstruction_rmse": 0.0,
+      "encoder_reconstruction_psnr_db": null,
+      "lossless_encoder_reconstruction": true,
+      "elapsed_seconds": 1.0487059570000383,
+      "negotiations": [
+        [
+          16,
+          5,
+          1,
+          0,
+          -223,
+          7,
+          -1063131698
+        ]
+      ]
+    }
+  ],
+  "raw_data": {
+    "file": "adaptive-bandwidth-raw.json.gz",
+    "gzip_sha256": "b1d22519d059e595ef440780e346a7cce58d26312f7b29a72aa8ebcaa719c7c5",
+    "uncompressed_json_sha256": "62c7c45137c787cc7221025909f41e5e27855320aef9e0724be890ffae0cc8d2",
+    "scope": "Every per-update send record and viewer CPU sample; gunzip yields complete JSON evidence."
+  },
+  "published_candidate_commit": "d0cdf8292251740b889637632263de966b3c5fa0",
+  "published_candidate_tree": "1cde75f88e9be4442cb028f8cda2bb2ffcabc689",
+  "publication_provenance": "The locally measured candidate commit and published source commit have verified identical trees; commit metadata differs. This is not hosted-CI or exact-published-commit execution evidence."
+}

@@ -133,7 +133,111 @@ The fixture has material limits:
 - The sparse desktop workload is retained even if it is neutral or regresses.
   It is not legitimate to report only the workload with the largest saving.
 
-Measured results and the final validation record are added after execution.
+## Measured results
+
+All **32 runs / 384 ordered updates** completed, with no failures or missing
+samples. The locally measured candidate is commit
+`955d070f0bb57f4aeed5dd980bad112a4d7b70b5`. Its published source commit is
+[`d0cdf8292251740b889637632263de966b3c5fa0`](https://github.com/knowlet/ironvnc/commit/d0cdf8292251740b889637632263de966b3c5fa0);
+both Git trees were verified equal to `1cde75f88e9be4442cb028f8cda2bb2ffcabc689`.
+Commit metadata differs because publication used the authenticated GitHub
+connection. Measurements were executed locally; this mapping is not hosted-CI
+or exact-published-commit execution evidence. Subsequent documentation commits
+do not change the measured implementation.
+The environment was a shared Linux x86_64 cloud host, Intel Xeon Platinum
+8573C, nine visible logical CPUs, Rust/Cargo 1.100.1, Python 3.12.16, Pillow
+13.0.0 and zlib 1.3.2. There was no CPU affinity pinning. Builds and other
+validation finished before timing began.
+
+Each table entry is the median of **two run statistics per arm** (one ABBA
+block), not a pooled percentile or confidence interval. Each timing statistic
+contains ten post-warmup updates. Byte totals include all twelve updates,
+handshake and both directions. Latency is milliseconds from after fixture
+encoding to viewer CPU preparation, as defined above.
+
+| Workload | Mbps | Total RFB bytes, baseline → candidate | Byte ratio | p50 ms, baseline → candidate | p95 ms, baseline → candidate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sparse desktop | 1 | 12,102 → 8,365 | 1.45x | 4.48 → 3.81 | 7.81 → 6.71 |
+| Sparse desktop | 3 | 12,102 → 8,365 | 1.45x | 3.43 → 3.27 | 5.91 → 5.36 |
+| Sparse desktop | 10 | 12,102 → 8,360 | 1.45x | 3.73 → 2.40 | 5.70 → 4.91 |
+| Sparse desktop | 50 | 12,097 → 8,365 | 1.45x | 2.49 → 2.82 | 4.90 → 6.31 |
+| Synthetic texture | 1 | 4,712,094 → 244,844 | 19.25x | 3155.59 → 104.39 | 3162.59 → 261.04 |
+| Synthetic texture | 3 | 4,712,094 → 380,583 | 12.38x | 1056.43 → 88.21 | 1065.59 → 94.04 |
+| Synthetic texture | 10 | 4,712,094 → 380,583 | 12.38x | 321.45 → 28.90 | 325.36 → 31.49 |
+| Synthetic texture | 50 | 4,712,094 → 380,583 | 12.38x | 69.41 → 9.10 | 71.68 → 11.17 |
+
+At 1 Mbps, both texture candidate runs actually changed from requested JPEG
+6 to 2. The resulting **94.80% byte reduction (19.25x)** and **30.23x p50 /
+12.12x p95 latency ratios** apply to this fixture only. At 3/10/50 Mbps the
+short texture runs retained JPEG 6. They do not demonstrate sustained Auto
+upgrade behavior; that behavior has separate real-client wire regressions.
+
+The texture gain trades fidelity for bandwidth. Pillow reconstruction measured
+RMSE **11.12** / PSNR **27.21 dB** at 1 Mbps, and RMSE **9.30** / PSNR
+**28.76 dB** at the other rates (8-bit RGB). The desktop fixture used lossless
+Tight and measured zero encoder reconstruction error. Neither metric certifies
+visual readability, exact viewer output for the benchmark, or real-server
+behavior.
+
+Desktop traffic fell about **30.9%**, but latency is near the five-millisecond
+CPU-consumer tick and is not consistently better. At 50 Mbps its p95 increased
+from **4.90 to 6.31 ms**. The small run count and shared host do not establish a
+robust general desktop latency improvement. The recorded
+`cpu_updates_per_second` is a network-paced CPU-completion delivery rate; it
+is not isolated decoder throughput or displayed FPS.
+
+**No workload established 300x, native display performance, or production VNC
+interoperability.** These results must not be advertised as TigerVNC/x11vnc,
+macOS Screen Sharing, 4K desktop, WAN RTT/loss, or GPU acceptance.
+
+The [machine-readable results](adaptive-bandwidth-results.json) include the
+full matrix, each run's statistics, negotiations, environment and source/blob
+provenance. The [compressed raw evidence](adaptive-bandwidth-raw.json.gz)
+contains every per-update send record and CPU sample; hashes are in the results
+file. To inspect it, run:
+
+```bash
+gzip -dc docs/research/adaptive-bandwidth-raw.json.gz > /tmp/ironvnc-bandwidth-raw.json
+```
+
+Executable SHA256:
+
+```text
+baseline  1cfab5ed6332d2a201a22000e686b7ed6c2b787007acf018822a2e1efd176bd8
+candidate f421ae7fbb923a64b4ea5a81b6f07a42943516cfafc80a807fbfc5ffea367a9d
+```
+
+## Validation and remaining boundaries
+
+On the same local Linux toolchain and locked dependencies:
+
+| Check | Baseline | Candidate |
+| --- | --- | --- |
+| `cargo fmt --all -- --check` | Exit 0 | Exit 0 |
+| `cargo test --locked --release --all-targets --jobs 2` | 131 passed | 153 passed |
+| `cargo build --locked --release --bin ironvnc --jobs 2` | Exit 0 | Exit 0 |
+| `python3 scripts/rfb_fixture.py --binary <binary>` | All 15 cases passed | All 15 cases passed |
+| `cargo clippy --locked --release --all-targets --jobs 2 -- -D warnings` | Exit 101, 18 existing source sites | Exit 101, the same 18 sites; no new findings |
+| `python3 scripts/bandwidth_bench.py --self-test` | Harness check | Exit 0 |
+
+Both full Rust runs had zero failed, ignored or filtered tests. New tests cover
+initial and live negotiation, fragmented updates, actual JPEG dimensions/alpha
+and RGB error, persistent Tight/ZRLE state, fallback encodings, automatic
+downgrade and recovery, idle Lossless refresh, clipboard renegotiation, byte
+accounting and CLI validation. Existing resize, cancellation and backpressure
+regressions also pass. The controller's standalone ten-test run passed; a
+scratch-only mutant restoring the old byte-only eligibility failed the new
+compact-frame recovery test (one failed, nine filtered, exit 101).
+
+Strict Clippy remains failing; no lint was suppressed and no existing warning
+was presented as fixed. Baseline and candidate source sites were compared by
+diagnostic code, file, message and source text, retaining duplicate sites in
+the same file. The Windows-only `winresource` manifest warning on Linux is
+also present in both builds.
+
+No native GUI/GPU interaction, real remote desktop, macOS/Windows execution,
+merge, deployment or release is established by this local validation. Hosted
+CI and external reviews are separate from these measurements.
 
 ## Primary sources and provenance
 
