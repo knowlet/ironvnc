@@ -99,3 +99,20 @@ viewer's own operating system.
 The native macOS viewer maps Command to Meta and encodes Unicode keysyms.
 GUI rendering, system clipboard integration, keyboard layouts, permission
 dialogs, and real Apple servers require separate manual acceptance testing.
+
+## Input while a framebuffer is arriving
+
+After security setup, one writer serializes complete RFB messages while the
+reader receives and applies every framebuffer rectangle in order. The writer
+checks pending protocol controls between messages. Input does not have to wait
+for a framebuffer payload to arrive; synchronous decoding and a stalled upload
+can still add delay. Authentication, advertised encodings, pixel format,
+framebuffer credits and clipboard protocol semantics are unchanged.
+
+Consecutive mouse-hover samples may be replaced by the newest pending sample.
+The client keeps the order of keys, button/wheel transitions and drag
+coordinates. The 64-command queue reserves room for these events and an extra
+slot for disconnect. If a mandatory transition cannot be queued, the viewer
+closes with an error rather than silently losing it. One local clipboard offer
+can be queued or in flight at a time; another offer reports busy. Session
+cancellation stops both halves, and a reconnect uses fresh queues.

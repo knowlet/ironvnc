@@ -378,7 +378,7 @@ async fn dropping_owner_cancels_after_unsolicited_update_obtains_credit_and_stal
         let connection = crate::connection::VncConnection::connect(params(
             listener.local_addr().unwrap().port(),
         ));
-        let command_observer = connection.cmd_tx.clone();
+        let command_observer = connection.command_observer();
         let mut stream = setup(&listener).await;
         stream.write_all(&pixel_update(1)).await.unwrap();
         incremental(&mut stream).await;
@@ -453,7 +453,10 @@ async fn immediate_disconnect_is_not_lost_before_worker_polls_cancellation() {
                 raw_event(&connection.event_rx).await,
                 VncEvent::Disconnected
             ));
-            assert!(connection.cmd_tx.send(VncCommand::Disconnect).is_err());
+            assert!(connection
+                .command_observer()
+                .send(VncCommand::Disconnect)
+                .is_err());
         }
     })
     .await

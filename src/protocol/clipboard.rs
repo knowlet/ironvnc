@@ -24,6 +24,32 @@ pub struct Clipboard {
     local_text: Option<String>,
 }
 
+pub(super) struct IncomingClipboard {
+    length: i32,
+    bytes: Vec<u8>,
+}
+
+impl IncomingClipboard {
+    /// Read a complete body before involving the writer or touching clipboard state.
+    pub(super) async fn read<R: AsyncRead + Unpin>(stream: &mut R) -> Result<Self> {
+        stream.read_exact(&mut [0; 3]).await?;
+        let length = stream.read_i32().await?;
+        let size = length
+            .checked_abs()
+            .ok_or_else(|| anyhow::anyhow!("Invalid clipboard length"))?
+            as usize;
+        let limit = if length < 0 {
+            MAX_WIRE_BYTES
+        } else {
+            MAX_TEXT_BYTES
+        };
+        ensure!(size <= limit, "Clipboard message exceeds size limit");
+        let mut bytes = vec![0; size];
+        stream.read_exact(&mut bytes).await?;
+        Ok(Self { length, bytes })
+    }
+}
+
 impl Clipboard {
     pub async fn send_local<S: AsyncWrite + Unpin>(
         &mut self,
@@ -67,25 +93,21 @@ impl Clipboard {
         }
     }
 
-    /// Read the body after the ServerCutText message-type byte.
-    pub async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
+    #[cfg(test)]
+    async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         stream: &mut S,
     ) -> Result<Option<String>> {
-        stream.read_exact(&mut [0; 3]).await?;
-        let length = stream.read_i32().await?;
-        let size = length
-            .checked_abs()
-            .ok_or_else(|| anyhow::anyhow!("Invalid clipboard length"))?
-            as usize;
-        let limit = if length < 0 {
-            MAX_WIRE_BYTES
-        } else {
-            MAX_TEXT_BYTES
-        };
-        ensure!(size <= limit, "Clipboard message exceeds size limit");
-        let mut bytes = vec![0; size];
-        stream.read_exact(&mut bytes).await?;
+        let message = IncomingClipboard::read(stream).await?;
+        self.handle(stream, message).await
+    }
+
+    pub(super) async fn handle<S: AsyncWrite + Unpin>(
+        &mut self,
+        stream: &mut S,
+        message: IncomingClipboard,
+    ) -> Result<Option<String>> {
+        let IncomingClipboard { length, bytes } = message;
         if length >= 0 {
             return Ok(Some(bytes.into_iter().map(char::from).collect()));
         }
