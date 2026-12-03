@@ -130,6 +130,7 @@ impl VncClient {
             enc::DESKTOP_SIZE,
             enc::TIGHT,
             enc::EXTENDED_CLIPBOARD,
+            enc::LAST_RECT,
         ];
         let mut enc_msg = Vec::with_capacity(4 + encodings.len() * 4);
         enc_msg.push(crate::protocol::messages::client_msg::SET_ENCODINGS);
@@ -218,7 +219,7 @@ impl VncClient {
                     stream.read_u8().await?;
                     let n_rects = stream.read_u16().await?;
                     ensure!(
-                        n_rects <= MAX_UPDATE_RECTANGLES,
+                        n_rects == u16::MAX || n_rects <= MAX_UPDATE_RECTANGLES,
                         "Framebuffer update has too many rectangles"
                     );
                     let mut framebuffer_complete = true;
@@ -229,14 +230,24 @@ impl VncClient {
 
                     // Collect the bounds of each drawn rectangle so we can send
                     // only those regions to the UI (partial texture updates).
-                    let mut dirty: Vec<(u16, u16, u16, u16)> = Vec::with_capacity(n_rects as usize);
+                    let mut dirty: Vec<(u16, u16, u16, u16)> =
+                        Vec::with_capacity(usize::from(n_rects.min(64)));
 
-                    for _ in 0..n_rects {
+                    for rect_index in 0..n_rects {
                         let rx = stream.read_u16().await?;
                         let ry = stream.read_u16().await?;
                         let rw = stream.read_u16().await?;
                         let rh = stream.read_u16().await?;
                         let encoding = stream.read_i32().await?;
+                        // LastRect has no body. Bound real rectangles even
+                        // when a streaming update declares a sentinel count.
+                        if encoding == enc::LAST_RECT {
+                            break;
+                        }
+                        ensure!(
+                            rect_index < MAX_UPDATE_RECTANGLES,
+                            "Framebuffer update has too many rectangles"
+                        );
 
                         if matches!(
                             encoding,
@@ -661,7 +672,7 @@ mod tests {
         }
     }
 
-    async fn read_setup(server: &mut TcpStream) {
+    async fn read_setup(server: &mut TcpStream) -> Vec<i32> {
         let mut set_format = [0; 20];
         server.read_exact(&mut set_format).await.unwrap();
         assert_eq!(&set_format[..4], &[0, 0, 0, 0]);
@@ -681,6 +692,7 @@ mod tests {
         let mut request = [0; 10];
         server.read_exact(&mut request).await.unwrap();
         assert_eq!(request, [3, 0, 0, 0, 0, 0, 0, 2, 0, 1]);
+        encodings
     }
 
     fn params(port: u16) -> ConnectionParams {
