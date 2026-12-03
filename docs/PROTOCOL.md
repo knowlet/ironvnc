@@ -17,6 +17,12 @@ Tight, ZRLE, and RSA-AES come from the community
 which [TigerVNC](https://tigervnc.org/) identifies as its protocol reference.
 This extension reference is not an IETF standard.
 
+The client advertises
+[LastRect](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#lastrect-pseudo-encoding)
+to support streaming framebuffer updates. An update may declare a count of
+65,535 and end with a LastRect header without a body. The client still limits
+actual rectangles to 16,384. Servers that send the exact count need no marker.
+
 Per [RFC 6143 section 7.5.6](https://www.rfc-editor.org/rfc/rfc6143#section-7.5.6),
 ClientCutText announces local clipboard contents; it does not execute a paste.
 The explicit **Paste text →VNC** action instead sends paired standard KeyEvent
