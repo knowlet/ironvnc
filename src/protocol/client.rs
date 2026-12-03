@@ -1,8 +1,8 @@
-use crate::connection::{ConnectionParams, FbRect, VncCommand, VncEvent};
+use crate::connection::{ConnectionParams, FbRect, QueuedClipboard, VncCommand, VncEvent};
 use crate::framebuffer::Framebuffer;
 use crate::profiling::{self, TimedStream, UpdateProfile};
 use crate::protocol::{
-    clipboard::Clipboard,
+    clipboard::{Clipboard, IncomingClipboard},
     encoding::{copyrect, hextile, raw, tight, zrle},
     messages::{encoding as enc, server_msg, PixelFormat},
     security,
@@ -13,9 +13,9 @@ use flate2::Decompress;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tight::TightState;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{mpsc, oneshot, Semaphore};
 use tracing::{debug, info, warn};
 
 // Explicit resource budgets, including enough pixels for a 7680×4320 desktop.
@@ -60,7 +60,7 @@ impl VncClient {
         stream.write_all(reply.as_bytes()).await?;
 
         // --- Security (may replace the stream with an AES-encrypted channel) ---
-        let stream = security::negotiate(
+        let mut stream = security::negotiate(
             stream,
             params.username.as_deref(),
             params.password.as_deref(),
@@ -69,10 +69,6 @@ impl VncClient {
             &cmd_rx,
         )
         .await?;
-
-        let profile_enabled = profiling::enabled();
-        let mut profile_sequence = 0u64;
-        let mut stream = TimedStream::new(stream);
 
         // --- ClientInit ---
         stream.write_u8(1).await?;
@@ -140,10 +136,30 @@ impl VncClient {
         }
         stream.write_all(&enc_msg).await?;
 
-        let mut fb = Framebuffer::new(fb_width as u32, fb_height as u32);
+        // Poll both halves of this session independently. The control mailbox
+        // is bounded, and only the writer serializes complete outbound messages.
+        let (read, write) = tokio::io::split(stream);
+        let (outbound, controls) = mpsc::channel(1);
+        tokio::select! {
+            biased;
+            result = run_writer(write, &event_tx, cmd_rx, controls) => result,
+            result = Self::read_updates(read, &event_tx, (fb_width, fb_height), pf, outbound) => result,
+        }
+    }
+
+    async fn read_updates<R: AsyncRead + Unpin>(
+        read: R,
+        event_tx: &Sender<VncEvent>,
+        size: (u16, u16),
+        pf: PixelFormat,
+        outbound: mpsc::Sender<Control>,
+    ) -> Result<()> {
+        let profile_enabled = profiling::enabled();
+        let mut profile_sequence = 0u64;
+        let mut stream = TimedStream::new(read);
+        let mut fb = Framebuffer::new(size.0 as u32, size.1 as u32);
         let mut zrle_decomp = Decompress::new(true);
         let mut tight_state = TightState::new();
-        let mut clipboard = Clipboard::default();
 
         let update_credits = Arc::new(Semaphore::new(MAX_IN_FLIGHT_UPDATES));
         let mut request_permit = None;
@@ -151,22 +167,14 @@ impl VncClient {
 
         // --- Main message loop ---
         loop {
-            if !drain_commands(&mut stream, &mut clipboard, &event_tx, &cmd_rx).await? {
-                return Ok(());
-            }
-
             // Reserve capacity before requesting more pixels. When the UI is
             // behind, keep reading server controls and flushing local input;
             // never block this current-thread runtime on the event channel.
             if request_permit.is_none() {
                 if let Ok(permit) = update_credits.clone().try_acquire_owned() {
-                    send_fb_update_request(
-                        &mut stream,
-                        !request_full,
-                        0,
-                        0,
-                        fb.width as u16,
-                        fb.height as u16,
+                    send_control(
+                        &outbound,
+                        Control::Update(!request_full, fb.width as u16, fb.height as u16),
                     )
                     .await?;
                     request_full = false;
@@ -174,21 +182,13 @@ impl VncClient {
                 }
             }
 
-            // Wait for the next server message, but only briefly: a VNC server
-            // replies to an incremental update request only when the screen
-            // changes, so on a static screen this read would block forever and
-            // starve the command drain above (input never gets sent → deadlock).
-            // Time out quickly and loop back to flush any pending input; that
-            // input reaches the server, the screen changes, and updates resume.
-            // read_u8 goes through a BufReader, so a timed-out read consumes no
-            // bytes and is safe to retry.
-            let msg_type =
-                match tokio::time::timeout(std::time::Duration::from_millis(5), stream.read_u8())
-                    .await
-                {
-                    Ok(r) => r?,
-                    Err(_) => continue,
-                };
+            // With a request in flight there is no polling needed. If all
+            // credits are held by the UI, retry on the timer even while the
+            // server is idle. Only the one-byte message type can be cancelled.
+            let msg_type = tokio::select! {
+                msg = stream.read_u8() => msg?,
+                _ = tokio::time::sleep(Duration::from_millis(5)), if request_permit.is_none() => continue,
+            };
             match msg_type {
                 server_msg::FB_UPDATE => {
                     let profile_started = profile_enabled.then(Instant::now);
@@ -197,12 +197,6 @@ impl VncClient {
                     // Later incoming controls are necessarily behind this TCP
                     // payload; outgoing input and disconnect remain serviced.
                     let permit = loop {
-                        // Check shutdown before acquiring a credit: dropping
-                        // the owner can both enqueue Disconnect and release
-                        // queued fences, even when no payload follows a header.
-                        if !drain_commands(&mut stream, &mut clipboard, &event_tx, &cmd_rx).await? {
-                            return Ok(());
-                        }
                         if let Some(permit) = request_permit.take() {
                             break permit;
                         }
@@ -314,7 +308,7 @@ impl VncClient {
                                 fb.resize(rw as u32, rh as u32);
                                 dirty.clear();
                                 resized = true;
-                                send_event(&event_tx, VncEvent::DesktopSize(rw as u32, rh as u32))?;
+                                send_event(event_tx, VncEvent::DesktopSize(rw as u32, rh as u32))?;
                             }
                             enc::CURSOR => {
                                 // RichCursor pseudo-encoding: read and discard cursor image + bitmask.
@@ -369,7 +363,7 @@ impl VncClient {
                             .as_ref()
                             .map_or(0, |rs| rs.iter().map(|r| r.rgba.len()).sum());
                         send_event(
-                            &event_tx,
+                            event_tx,
                             VncEvent::ProfileUpdate(UpdateProfile {
                                 sequence: profile_sequence,
                                 started,
@@ -385,14 +379,14 @@ impl VncClient {
                         )?;
                     }
                     if let Some(rects) = prepared_rects {
-                        send_event(&event_tx, VncEvent::FramebufferRects(rects))?;
+                        send_event(event_tx, VncEvent::FramebufferRects(rects))?;
                     }
 
                     // FIFO fence follows every event in this update, including
                     // resize-only, cursor-only and empty updates. Dequeuing it
                     // does not release capacity: the consumer must finish the
                     // preceding pixel/resize work before dropping its permit.
-                    send_event(&event_tx, VncEvent::UpdateComplete(permit))?;
+                    send_event(event_tx, VncEvent::UpdateComplete(permit))?;
 
                     // A full refresh remains required across unsolicited updates
                     // until that request is actually sent with the final size.
@@ -412,9 +406,12 @@ impl VncClient {
                 }
 
                 server_msg::SERVER_CUT_TEXT => {
-                    if let Some(text) = clipboard.receive(&mut stream).await? {
-                        send_event(&event_tx, VncEvent::ClipboardText(text))?;
-                    }
+                    let message = IncomingClipboard::read(&mut stream).await?;
+                    let (done, handled) = oneshot::channel();
+                    send_control(&outbound, Control::Clipboard(message, done)).await?;
+                    handled
+                        .await
+                        .map_err(|_| anyhow::anyhow!("VNC writer exited"))?;
                 }
 
                 other => {
@@ -441,31 +438,72 @@ fn collapse_full_frame_dirty_rects(dirty: &mut Vec<(u16, u16, u16, u16)>, width:
     }
 }
 
-// Run while waiting for server messages *and* while an unsolicited update waits
-// for a UI credit. Dropping the command owner is a disconnect, not an idle loop.
-async fn drain_commands<S: tokio::io::AsyncWrite + Unpin>(
-    stream: &mut S,
-    clipboard: &mut Clipboard,
+enum Control {
+    Update(bool, u16, u16),
+    Clipboard(IncomingClipboard, oneshot::Sender<()>),
+}
+
+async fn send_control(outbound: &mpsc::Sender<Control>, control: Control) -> Result<()> {
+    outbound
+        .send(control)
+        .await
+        .map_err(|_| anyhow::anyhow!("VNC writer exited"))
+}
+
+async fn run_writer<W: AsyncWrite + Unpin>(
+    mut stream: W,
     event_tx: &Sender<VncEvent>,
-    cmd_rx: &Receiver<VncCommand>,
-) -> Result<bool> {
+    cmd_rx: Receiver<VncCommand>,
+    mut controls: mpsc::Receiver<Control>,
+) -> Result<()> {
+    let mut clipboard = Clipboard::default();
     loop {
-        let cmd = match cmd_rx.try_recv() {
-            Ok(cmd) => cmd,
-            Err(crossbeam_channel::TryRecvError::Empty) => return Ok(true),
-            Err(crossbeam_channel::TryRecvError::Disconnected) => return Ok(false),
+        // Connection controls are checked before each next input message.
+        // Neither input nor controls may interleave within a wire message.
+        let control = match controls.try_recv() {
+            Ok(control) => Some(control),
+            Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
+            Err(mpsc::error::TryRecvError::Empty) => None,
         };
+        let cmd = match control {
+            Some(control) => {
+                write_control(&mut stream, event_tx, &mut clipboard, control).await?;
+                continue;
+            }
+            None => match cmd_rx.try_recv() {
+                Ok(cmd) => cmd,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => return Ok(()),
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    // UI commands arrive through crossbeam. Wait only when
+                    // idle, and let protocol controls wake the writer directly.
+                    tokio::select! {
+                        control = controls.recv() => match control {
+                            Some(control) => write_control(&mut stream, event_tx, &mut clipboard, control).await?,
+                            None => return Ok(()),
+                        },
+                        _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                    continue;
+                }
+            },
+        };
+        tokio::task::consume_budget().await;
         match cmd {
-            VncCommand::Disconnect => return Ok(false),
+            VncCommand::Disconnect => return Ok(()),
             VncCommand::KeyEvent { down, keysym } => {
-                send_key_event(stream, down, keysym).await?;
+                send_key_event(&mut stream, down, keysym).await?;
             }
             VncCommand::PointerEvent { buttons, x, y } => {
-                send_pointer_event(stream, buttons, x, y).await?;
+                send_pointer_event(&mut stream, buttons, x, y).await?;
             }
-            VncCommand::SetClipboard(text) => {
+            VncCommand::PointerMotion(motion) => {
+                if let Some((buttons, x, y)) = motion.take() {
+                    send_pointer_event(&mut stream, buttons, x, y).await?;
+                }
+            }
+            VncCommand::SetClipboard(QueuedClipboard { text, _permit }) => {
                 // Invalid local text must not terminate a working session.
-                match clipboard.send_local(stream, text).await {
+                match clipboard.send_local(&mut stream, text).await {
                     Ok(()) => {
                         send_event(
                             event_tx,
@@ -505,6 +543,26 @@ async fn drain_commands<S: tokio::io::AsyncWrite + Unpin>(
             VncCommand::ProvidePassword(_) | VncCommand::ProvideCredentials(_) => {}
         }
     }
+}
+
+async fn write_control<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    event_tx: &Sender<VncEvent>,
+    clipboard: &mut Clipboard,
+    control: Control,
+) -> Result<()> {
+    match control {
+        Control::Update(incremental, width, height) => {
+            send_fb_update_request(stream, incremental, 0, 0, width, height).await?
+        }
+        Control::Clipboard(message, done) => {
+            if let Some(text) = clipboard.handle(stream, message).await? {
+                send_event(event_tx, VncEvent::ClipboardText(text))?;
+            }
+            let _ = done.send(());
+        }
+    }
+    Ok(())
 }
 
 fn send_event(event_tx: &Sender<VncEvent>, event: VncEvent) -> Result<()> {
@@ -624,6 +682,7 @@ mod tests {
     mod backpressure;
     mod desktop_size;
     mod text_input;
+    mod uplink;
 
     use super::*;
     use std::time::Duration;
@@ -823,7 +882,7 @@ mod tests {
                         _ => panic!("Expected decoded framebuffer"),
                     }
                     assert!(matches!(next_event(&events_rx).await, VncEvent::ClipboardText(text) if text == "éÿ"));
-                    commands_tx.send(VncCommand::SetClipboard("é🙂".into())).unwrap();
+                    commands_tx.send(VncCommand::SetClipboard(QueuedClipboard::fixture("é🙂".into()))).unwrap();
                 };
                 let (result, ()) = tokio::join!(client, observe);
                 result.unwrap();

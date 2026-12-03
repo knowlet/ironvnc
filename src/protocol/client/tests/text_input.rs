@@ -64,7 +64,9 @@ async fn macos_compatibility_types_without_clipboard_support_after_rejected_clip
             ));
 
             commands_tx
-                .send(VncCommand::SetClipboard("private prefix\0suffix".into()))
+                .send(VncCommand::SetClipboard(QueuedClipboard::fixture(
+                    "private prefix\0suffix".into(),
+                )))
                 .unwrap();
             match next_event(&events_rx).await {
                 VncEvent::ClipboardStatus { message, is_error } => {
