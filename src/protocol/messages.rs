@@ -66,6 +66,7 @@ pub mod encoding {
     pub const ZRLE: i32 = 16;
     pub const CURSOR: i32 = -239;
     pub const DESKTOP_SIZE: i32 = -223;
+    pub const LAST_RECT: i32 = -224;
     pub const EXTENDED_CLIPBOARD: i32 = 0xc0a1_e5ceu32 as i32;
 }
 

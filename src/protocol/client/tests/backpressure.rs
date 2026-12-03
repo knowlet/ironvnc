@@ -580,3 +580,75 @@ async fn failed_decode_releases_its_reserved_credit_without_releasing_retained_u
     .await
     .expect("decode failure credit fixture timed out");
 }
+
+#[tokio::test]
+async fn last_rect_stream_byte_boundaries_preserve_following_messages() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connection = params(listener.local_addr().unwrap().port());
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let (commands_tx, commands_rx) = crossbeam_channel::unbounded();
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            handshake(&mut stream, b"RFB 003.008\n", 8).await;
+            server_init(&mut stream, 2, 1, 7).await;
+            assert_eq!(
+                read_setup(&mut stream).await,
+                [16, 5, 1, 0, -223, 7, 0xc0a1_e5ceu32 as i32, -224],
+            );
+
+            let marker = |bytes: &mut Vec<u8>| {
+                bytes.extend_from_slice(&[0; 8]);
+                bytes.extend_from_slice(&(-224i32).to_be_bytes());
+            };
+            for (count, pixel, terminator) in [
+                (u16::MAX, None, true),     // Empty streamed update.
+                (u16::MAX, Some(42), true), // Streamed update with data.
+                (4, Some(57), true),        // Normal count bounded early by marker.
+                (0, None, false),           // Exact-count empty does not consume a marker.
+                (1, Some(86), false),       // Ordinary server without extension use.
+            ] {
+                let mut frame = vec![0, 0];
+                frame.extend_from_slice(&count.to_be_bytes());
+                if let Some(red) = pixel {
+                    frame.extend_from_slice(&pixel_update(red)[4..]);
+                }
+                if terminator {
+                    marker(&mut frame);
+                }
+                // A legitimate server clipboard control follows immediately;
+                // no round trip separates it from the last rectangle header.
+                frame.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 1, b'x']);
+                stream.write_all(&frame).await.unwrap();
+                let update = batch(&events_rx).await;
+                assert_eq!(reds(&update), pixel.into_iter().collect::<Vec<_>>());
+                assert!(
+                    matches!(raw_event(&events_rx).await, VncEvent::ClipboardText(s) if s == "x"),
+                );
+                drop(update);
+                incremental(&mut stream).await;
+            }
+
+            // Exactly the ceiling is still allowed, followed by the marker.
+            let mut frame = vec![0, 0, 255, 255];
+            for _ in 0..MAX_UPDATE_RECTANGLES {
+                frame.extend_from_slice(&pixel_update(119)[4..]);
+            }
+            marker(&mut frame);
+            stream.write_all(&frame).await.unwrap();
+            let update = batch(&events_rx).await;
+            assert_eq!(reds(&update), vec![119; usize::from(MAX_UPDATE_RECTANGLES)]);
+            drop(update);
+            incremental(&mut stream).await;
+            commands_tx.send(VncCommand::Disconnect).unwrap();
+            closed(&mut stream).await;
+        };
+        let (result, ()) = tokio::join!(
+            VncClient::connect(&connection, events_tx, commands_rx),
+            server,
+        );
+        result.unwrap();
+    })
+    .await
+    .expect("LastRect loopback fixture timed out");
+}
